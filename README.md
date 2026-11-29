@@ -105,7 +105,7 @@ Run from the skill directory with `uv run python scripts/polyclaw.py <command>`:
 
 **How a buy works:** `$10` of pUSD splits into 10 YES + 10 NO. Buying YES sells the 10 NO at no less than 10% under what the order book pays for 10 NO (if bids are at $0.35, the floor is $0.31; `--slippage` to change), so you hold 10 YES for $6.50–$6.90 before Polymarket's taker fee. If that sale doesn't fill, `buy` exits with code `3`: you hold both sides, which is hedged, not lost.
 
-**Exit codes** of `buy` and `sell`: `0` done, `1` nothing spent, `3` partly done, `4` sent but not confirmed or not recorded (don't retry; check `positions`).
+**Exit codes** of `buy` and `sell`: `0` done, `1` nothing spent, `3` partly done, `4` sent but not confirmed or not recorded (don't retry; see Troubleshooting).
 
 ## Environment variables
 
@@ -131,7 +131,9 @@ The signing key sits in an environment variable, so keep only small amounts in t
 | `Insufficient pUSD` | Run `wallet status`: buying power is the deposit wallet's pUSD. Wrap USDC.e 1:1 into pUSD with Polymarket's CollateralOnramp (`0x93070a847efEf7F70739046A929D47a521F5B8ee`) |
 | `below this market's 5-share minimum` | Buy at least $5, or pass `--skip-sell` to keep both sides |
 | `buy` exit code `3` | The sale didn't fill, usually from thin liquidity; run `sell <position_id>` or hold both sides until `redeem` |
-| Exit code `4` | The relayer didn't confirm the split or merge, or the exchange delayed the order; `positions` tags it `[split pending]` / `[sale pending]` and reads the wallet, giving a pending position only shares the other positions don't claim |
+| Exit code `4` | The relayer didn't confirm the split or merge, or the exchange delayed the order; `positions` tags it `[split pending]` / `[sale pending]` (buy) or `[sell pending]` (exit) and reads the wallet, giving a pending position only shares the other positions don't claim. A pending sale's proceeds are left out of P&L |
+| `the position wasn't recorded` / `the exit wasn't recorded` (exit code `4`) | The trade happened but `~/.openclaw/polyclaw/positions.json` couldn't be written, so `positions` won't show it; keep the printed `Unrecorded ...` JSON, fix the file and add the record back |
+| `Can't tell whether the wallet's ... shares ... belong to this position` | Several positions' unconfirmed splits, sales or merges claim more of a token than the wallet holds, so `sell` refuses; retry in a minute, or close the position whose shares are gone (`positions close <id>`) |
 | `redeem` shows `payout unknown` | A delayed sale whose order can't be read, or an unconfirmed merge, may have taken the missing tokens; nothing is recorded, run `redeem` again later |
 | `The price moved` | The order book fell below the confirmed floor; nothing was spent, so preview again |
 | Hedge scan finds nothing useful | Try another model with `--model` or `POLYCLAW_HEDGE_MODEL` |

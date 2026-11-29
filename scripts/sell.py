@@ -15,8 +15,8 @@ allowed in close-only regions.
 Exit codes: 0 = done (or preview), 1 = refused / failed before anything
 changed, 3 = partly done (partial fill, or merge done but the sell failed),
 4 = outcome unknown (merge not confirmed, the sale was delayed and its fill
-isn't known yet, or positions.json couldn't be updated): don't retry, check
-`positions` later.
+isn't known yet, or positions.json couldn't be updated): don't retry; check
+`positions` later, or restore the printed unrecorded exit.
 """
 
 import argparse

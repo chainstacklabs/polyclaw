@@ -111,6 +111,17 @@ async def calculate_position_pnl(position: dict, gamma: GammaClient, balances) -
     }
 
 
+def pending_tag(position: dict) -> Optional[str]:
+    """What's unconfirmed: "split" / "sale" (the buy's), "sell" (an exit's
+    delayed sale or unconfirmed merge), or None."""
+    if position.get("pending"):
+        return position["pending"]
+    for e in position.get("exits") or []:
+        if e.get("pending") or float(e.get("merge_pending_shares") or 0) > 0:
+            return "sell"
+    return None
+
+
 async def cmd_list(args):
     """List positions with P&L."""
     storage = PositionStorage()
@@ -137,7 +148,7 @@ async def cmd_list(args):
             "market": pos["question"],
             "side": pos["position"],
             "status": pos.get("status"),
-            "pending": pos.get("pending"),
+            "pending": pending_tag(pos),
             **info,
         }
         rows.append(row)
@@ -193,7 +204,8 @@ async def cmd_list(args):
     if any(r.get("pending") for r in rows):
         print(
             "[split pending]: the relayer hadn't confirmed the buy's split; [sale pending]: the "
-            "other side's sale was delayed. Shares come from the wallet; cost may be off."
+            "other side's sale was delayed; [sell pending]: an exit's sale was delayed or its "
+            "merge unconfirmed. Shares come from the wallet; cost and P&L may be off."
         )
     return 0
 

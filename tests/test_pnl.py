@@ -608,3 +608,13 @@ def test_pending_merge_with_tokens_still_held_is_known():
     held = {111: 10_000_000, 222: 10_000_000}
     claim = assess(pos, _w3(_ctf(1, [1, 0], balance=held)), "0x" + "11" * 20)
     assert claim.payout == 10.0 and not claim.note
+
+
+def test_positions_tags_pending_exits_too():
+    from positions import pending_tag
+
+    assert pending_tag(_pos(pending="split")) == "split"
+    assert pending_tag(_pos(pending="sale")) == "sale"
+    assert pending_tag(_pos(exits=[{"pending": True, "order_id": "0xe"}])) == "sell"
+    assert pending_tag(_pos(exits=[{"merge_pending_shares": 10.0}])) == "sell"
+    assert pending_tag(_pos(exits=[{"pending": False, "sold_shares": 10.0}])) is None
