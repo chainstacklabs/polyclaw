@@ -130,25 +130,23 @@ def extract_json_from_response(text: str) -> dict | None:
     """
     text = text.strip()
 
-    # Take the inside of a markdown fence: ```json, ```JSON or plain ```
-    fenced = re.search(r"```[A-Za-z]*\s*(.*?)```", text, re.DOTALL)
-    if fenced:
-        text = fenced.group(1)
-    text = text.strip()
-
-    # Try direct parse
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        pass
-
-    # Try to find JSON object in text
-    match = re.search(r"\{[\s\S]*\}", text)
-    if match:
+    # The inside of each markdown fence (```json, ```JSON, ```text or plain
+    # ```), in order, then the whole reply; the first that parses wins.
+    candidates = re.findall(r"```[A-Za-z]*\s*(.*?)```", text, re.DOTALL) + [text]
+    for body in candidates:
         try:
-            return json.loads(match.group())
+            return json.loads(body.strip())
         except json.JSONDecodeError:
             pass
+
+    # Try to find a JSON object inside them
+    for body in candidates:
+        match = re.search(r"\{[\s\S]*\}", body)
+        if match:
+            try:
+                return json.loads(match.group())
+            except json.JSONDecodeError:
+                pass
 
     return None
 

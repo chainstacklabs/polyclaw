@@ -82,6 +82,7 @@ class TestReplyParsing:
             '```\n{"implies": []}\n```',
             'Here you go:\n```json\n{"implies": []}\n```\nDone.',
             '{"implies": []}',
+            '```text\nTarget needs X first.\n```\n```json\n{"implies": []}\n```',
         ],
     )
     def test_any_fence_or_none(self, reply):
