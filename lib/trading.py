@@ -114,6 +114,31 @@ def builder_taker_rate() -> float:
         raise ConfigError(f"Could not read the builder fee for POLY_BUILDER_CODE: {e}") from e
 
 
+def sdk_environment():
+    """The SDK's production environment, with RPC reads on CHAINSTACK_NODE.
+
+    The SDK reads balances over its own default RPC (polygon.drpc.org) before
+    a merge and doesn't expose a setting for it; when that host is down or
+    unreachable, merges fail. Swap in the configured node. Uses the SDK's
+    private environment builder (pinned SDK version, covered by a test);
+    falls back to the default if that changes.
+    """
+    from polymarket import PRODUCTION
+
+    rpc = os.environ.get("CHAINSTACK_NODE", "").strip()
+    if not rpc:
+        return PRODUCTION
+    try:
+        from dataclasses import replace
+
+        from polymarket.environments import _create_environment
+
+        config = replace(PRODUCTION._config, rpc_url=rpc)
+        return _create_environment(name=PRODUCTION.name, config=config)
+    except Exception:
+        return PRODUCTION
+
+
 def create_client():
     """Authenticated SecureClient acting for the signer's deposit wallet.
 
@@ -126,6 +151,7 @@ def create_client():
     client = SecureClient.create(
         private_key=private_key(),
         api_key=RelayerApiKey(key=key, address=address),
+        environment=sdk_environment(),
     )
     cache_deposit_wallet(signer_address(), str(client.wallet))
     return client
