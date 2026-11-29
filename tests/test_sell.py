@@ -350,6 +350,7 @@ def test_delayed_sale_still_unknown_is_recorded_as_pending(tmp_path, monkeypatch
     saved = storage.load_all()[0]
     assert saved["status"] == "open"
     assert saved["exits"][0]["pending"] is True
+    assert saved["exits"][0]["requested_shares"] == 10
     assert saved["exits"][0]["order_id"] == "0xorder"
 
 
@@ -364,7 +365,12 @@ def test_unconfirmed_merge_stops_before_selling(tmp_path):
     result = execute_sell(client, plan, storage)
     assert result.merge_relayer_id == "relayer-9"
     client.place_market_order.assert_not_called()
-    assert storage.load_all()[0]["exits"] == []
+    saved = storage.load_all()[0]
+    assert saved["status"] == "open"
+    [record] = saved["exits"]
+    assert record["merged_shares"] == 0  # not confirmed, so not counted as merged
+    assert record["merge_pending_shares"] == 3
+    assert record["merge_relayer_id"] == "relayer-9"
 
 
 def test_failed_merge_raises_nothing_changed(tmp_path):
@@ -416,3 +422,41 @@ def test_cmd_sell_reads_only_its_share_and_exits_4_on_pending(tmp_path, monkeypa
     assert sold["shares"] == 10
     client.merge_positions.assert_not_called()
     assert "Don't retry" in capsys.readouterr().out
+
+
+def test_cmd_sell_pending_sale_that_cant_be_recorded_still_exits_4(tmp_path, monkeypatch, capsys):
+    from argparse import Namespace
+
+    import sell
+    from lib.trading import Fill
+
+    storage = _storage(tmp_path)
+
+    def broken_record(*a, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(storage, "record_exit", broken_record)
+
+    class _Manager:
+        deposit_wallet = "0xdeposit"
+
+        def token_balance(self, owner, token, protocol):
+            return {"111": 10.0, "222": 0.0}[token]
+
+    class _Gamma:
+        async def get_market(self, market_id):
+            return _market()
+
+    monkeypatch.setattr(sell, "PositionStorage", lambda: storage)
+    monkeypatch.setattr(sell, "WalletManager", _Manager)
+    monkeypatch.setattr(sell, "GammaClient", _Gamma)
+    monkeypatch.setattr(sell, "sdk_estimator", lambda: _estimate(0.5))
+    monkeypatch.setattr(sell, "builder_taker_rate", lambda: 0.0)
+    monkeypatch.setattr(sell, "create_client", lambda: _client(sold=0.0))
+    monkeypatch.setattr(sell, "order_fill", lambda c, r: Fill(0.0, 0.0, pending=True))
+    args = Namespace(position_id="abcd", shares=None, slippage=5.0, min_price=None,
+                     yes=True, json=False)
+    assert sell.cmd_sell(args) == 4
+    out = capsys.readouterr()
+    assert "0xorder" in out.out and "Don't retry" in out.out
+    assert "disk full" in out.err and '"order_id": "0xorder"' in out.err

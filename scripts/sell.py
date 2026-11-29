@@ -14,8 +14,9 @@ allowed in close-only regions.
 
 Exit codes: 0 = done (or preview), 1 = refused / failed before anything
 changed, 3 = partly done (partial fill, or merge done but the sell failed),
-4 = outcome unknown (merge not confirmed, or the sale was delayed and its
-fill isn't known yet): don't retry, check `positions` later.
+4 = outcome unknown (merge not confirmed, the sale was delayed and its fill
+isn't known yet, or positions.json couldn't be updated): don't retry, check
+`positions` later.
 """
 
 import argparse
@@ -102,6 +103,8 @@ class SellResult:
     # Relayer id of a merge that was accepted but not confirmed
     merge_relayer_id: Optional[str] = None
     error: Optional[str] = None
+    # positions.json couldn't be updated; holds the unrecorded exit
+    record_error: Optional[str] = None
 
 
 def _floor_shares(value: float) -> float:
@@ -218,6 +221,17 @@ def plan_sell(
     )
 
 
+def _record(
+    storage: PositionStorage, plan: SellPlan, result: SellResult, record: dict, close: bool
+) -> None:
+    """Append the exit to positions.json; on failure keep it on the result."""
+    record = {"time": datetime.now(timezone.utc).isoformat(), **record}
+    try:
+        storage.record_exit(plan.position_id, record, close=close)
+    except Exception as e:
+        result.record_error = f"{e}\nUnrecorded exit: {json.dumps(record)}"
+
+
 def execute_sell(client, plan: SellPlan, storage: PositionStorage) -> SellResult:
     """Merge pairs (if any), sell on the book, record what happened."""
     result = SellResult(plan=plan)
@@ -236,6 +250,16 @@ def execute_sell(client, plan: SellPlan, storage: PositionStorage) -> SellResult
             # may still land. Don't sell until the wallet's balance is known.
             result.merge_relayer_id = getattr(handle, "transaction_id", None) or "?"
             result.error = f"Merge not confirmed: {e}"
+            # Recorded apart from merged_shares, which counts confirmed merges only
+            _record(storage, plan, result, {
+                "merged_shares": 0.0,
+                "merge_tx": None,
+                "merge_pending_shares": plan.merge_shares,
+                "merge_relayer_id": result.merge_relayer_id,
+                "sold_shares": 0.0,
+                "proceeds": 0.0,
+                "order_id": None,
+            }, close=False)
             return result
 
     if plan.sell_shares > 0:
@@ -279,7 +303,6 @@ def execute_sell(client, plan: SellPlan, storage: PositionStorage) -> SellResult
     # still sees what's left. A --shares sell that empties it closes it too.
     other_left = plan.held_other - plan.merge_shares
     record = {
-        "time": datetime.now(timezone.utc).isoformat(),
         "merged_shares": plan.merge_shares,
         "merge_tx": result.merge_tx,
         "sold_shares": result.sold_shares,
@@ -288,8 +311,11 @@ def execute_sell(client, plan: SellPlan, storage: PositionStorage) -> SellResult
     }
     if result.sale_pending:
         record["pending"] = True  # fill unknown: sold_shares/proceeds are 0, not final
-    storage.record_exit(
-        plan.position_id,
+        record["requested_shares"] = plan.sell_shares
+    _record(
+        storage,
+        plan,
+        result,
         record,
         close=(
             not result.sale_pending
@@ -404,7 +430,11 @@ def cmd_sell(args) -> int:
         print("Run the preview again to see what the deposit wallet holds now.", file=sys.stderr)
         return EXIT_REFUSED
 
-    unconfirmed = result.sale_pending or result.merge_relayer_id is not None
+    unconfirmed = (
+        result.sale_pending
+        or result.merge_relayer_id is not None
+        or result.record_error is not None
+    )
     if result.error and result.merge_tx is None and result.sold_shares == 0 and not unconfirmed:
         print(f"Refused by the exchange, nothing was sold: {result.error}", file=sys.stderr)
         return EXIT_REFUSED
@@ -432,6 +462,8 @@ def cmd_sell(args) -> int:
             print("Unsold shares stay in the deposit wallet; run `polyclaw sell` to retry.")
         if result.proceeds_estimated:
             print("Proceeds are a lower bound (sold shares x the floor).")
+    if result.record_error:
+        print(f"\nERROR: the exit wasn't recorded: {result.record_error}", file=sys.stderr)
     if unconfirmed:
         return EXIT_UNCONFIRMED
     return EXIT_PARTIAL if result.error else EXIT_OK

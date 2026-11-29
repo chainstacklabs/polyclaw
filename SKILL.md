@@ -22,7 +22,7 @@ These rules apply to every command that takes `--yes` (`buy`, `sell`, `wallet de
    - `1`: refused or failed before anything was spent. Safe to fix and preview again.
    - `3` from `buy`: split done, sale not (fully) done. Tell the user they still hold the other side. Don't retry the buy.
    - `3` from `sell`: partly sold. Tell the user how much sold and what's left. To sell the rest, start again from a new preview.
-   - `4`: money moved but the outcome isn't confirmed or recorded yet (split not confirmed by the relayer, order delayed by the exchange, or the position file couldn't be written). Show the user the output, never retry, and check `positions` a minute later.
+   - `4`: money moved but the outcome isn't confirmed or recorded yet (split or merge not confirmed by the relayer, order delayed by the exchange, or the position file couldn't be written). Show the user the output, never retry, and check `positions` a minute later.
 6. Trading from a region Polymarket restricts is against its terms. Never suggest a VPN or proxy to get around a block.
 
 ## How a buy works
@@ -125,6 +125,7 @@ Keep only small amounts in this wallet. The signing key sits in an environment v
 - **"maker address not allowed"**: the order came from a bare wallet. This version always trades from the deposit wallet, so update polyclaw.
 - **Insufficient pUSD**: run `wallet status`. Buying power is the deposit wallet's pUSD. If you only hold USDC.e, wrap it 1:1 into pUSD with Polymarket's CollateralOnramp (`0x93070a847efEf7F70739046A929D47a521F5B8ee`) first.
 - **Buy exited with code 3**: the split worked but the sale didn't fill, usually from thin liquidity. You hold both sides, so the money is hedged, not lost. Run `sell <position_id>` to exit: it merges the leftover pairs back into pUSD first. Or keep both sides until the market resolves and run `redeem`.
-- **Exit code 4**: the output says what's unconfirmed and gives the relayer transaction or order ID. `positions` tags the position `[split pending]` or `[sale pending]` and reads its shares from the wallet. If a pending split landed, `sell` on that position merges both sides back into pUSD.
+- **Exit code 4**: the output says what's unconfirmed and gives the relayer transaction or order ID. `positions` tags the position `[split pending]` or `[sale pending]` and reads its shares from the wallet. Shares a pending split, sale or merge may have changed count only after other positions' confirmed shares, so a pending position can't sell another one's tokens. If a pending split landed, `sell` on that position merges both sides back into pUSD.
+- **`redeem` says "payout unknown"**: the position's buy-time sale was delayed and its order can't be read, so the wallet can't tell sold tokens from auto-redeemed ones. Nothing is recorded; run `redeem` again later.
 - **"The price moved"**: the order book fell below the confirmed floor. Nothing was spent. Preview again and confirm the new floor with the user.
 - **"approvals_set": false**: run `wallet setup` again.

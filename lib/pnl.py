@@ -10,7 +10,9 @@
 Holdings come from the chain when a balance reader is available and from
 the recorded trades otherwise. One wallet holds every position, so two
 positions on the same token share its balance: `shared_holdings` splits it,
-each position getting at most what it recorded. Positions recorded before
+each position getting at most what it recorded. Shares an unconfirmed
+split, a delayed sale or an unconfirmed merge may have changed are served
+last, from what the settled records leave. Positions recorded before
 polyclaw 0.3.0 lack the buy's sale proceeds; their cost uses the preview
 estimate and is flagged `cost_estimated`.
 """
@@ -60,6 +62,26 @@ def token_claim(position: dict, token_id: str) -> float:
     return claim
 
 
+def uncertain_claim(position: dict, token_id: str) -> float:
+    """Part of the position's claim on `token_id` that an unconfirmed outcome
+    may already have spent: an unconfirmed split (both sides), the buy's
+    delayed sale (other side), a delayed exit sale (your side), or an
+    unconfirmed merge (both sides). Nothing reconciles these records, so the
+    claim stays recorded but is served only after the settled claims."""
+    claim = token_claim(position, token_id)
+    if position.get("pending") == "split":
+        return claim
+    uncertain = 0.0
+    if position.get("pending") == "sale" and position.get("unwanted_token_id") == token_id:
+        uncertain += claim
+    for e in position.get("exits") or []:
+        if e.get("pending") and position.get("token_id") == token_id:
+            # Records from before requested_shares: the whole claim is uncertain
+            uncertain += float(e.get("requested_shares") or claim)
+        uncertain += float(e.get("merge_pending_shares") or 0)
+    return min(uncertain, claim)
+
+
 def allocate_shared(balance: float, claims: list[float]) -> list[float]:
     """Split one token balance between the positions that hold it.
 
@@ -82,7 +104,11 @@ def shared_holdings(
 
     `positions` = the stored positions (only open ones on the same wallet
     count); `balance_of(token_id)` reads the wallet's balance of a token.
+    Settled claims are served first, then uncertain ones (`uncertain_claim`)
+    from what's left. A position that isn't open holds nothing.
     """
+    if position.get("status") != "open":
+        return 0.0, 0.0
     holder = position.get("holder", "eoa")
     peers = [
         p
@@ -97,8 +123,13 @@ def shared_holdings(
         if mine <= 0:
             out.append(0.0)
             continue
-        claims = [mine] + [token_claim(p, token) for p in peers]
-        out.append(allocate_shared(balance_of(token), claims)[0])
+        owners = [position, *peers]
+        uncertain = [uncertain_claim(p, token) for p in owners]
+        settled = [token_claim(p, token) - u for p, u in zip(owners, uncertain)]
+        balance = balance_of(token)
+        first = allocate_shared(balance, settled)
+        rest = allocate_shared(balance - sum(first), uncertain)
+        out.append(first[0] + rest[0])
     return out[0], out[1]
 
 

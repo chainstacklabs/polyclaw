@@ -60,13 +60,18 @@ def expected_payout(
     return (wanted * numerators[i] + unwanted * numerators[1 - i]) / denominator
 
 
-def assess(position: dict, w3: Web3, deposit: str) -> Claim:
+def assess(
+    position: dict, w3: Web3, deposit: str, sale_sold: Optional[float] = None
+) -> Claim:
     """Resolution state and payout for one deposit-wallet position.
 
     Tokens still in the wallet are ours to redeem. Recorded shares that are
     no longer there were paid out by Polymarket's auto-redeem (it takes the
     winning side and can leave the worthless one behind). The payout counts
     both; a transaction is needed only for what's still held.
+
+    `sale_sold` = shares the buy's delayed sale sold (see `sale_fills`), for
+    a position recorded with pending="sale".
     """
     rates = payout_rates(w3, position)
     if rates is None:
@@ -89,17 +94,45 @@ def assess(position: dict, w3: Web3, deposit: str) -> Claim:
 
     held = bal(position.get("token_id")), bal(position.get("unwanted_token_id"))
     recorded = recorded_holdings(position)
+    note = None
     if position.get("pending") == "sale":
-        # The buy's sale was delayed and never recorded: other-side tokens
-        # that are gone may have been sold, so don't count them as paid out.
-        recorded = recorded[0], min(recorded[1], held[1])
+        if sale_sold is not None:
+            recorded = recorded_holdings({**position, "sold_shares": sale_sold})
+        elif recorded[1] - held[1] > 1e-6 and rates[1] > 0:
+            # Other-side tokens are gone: sold by the delayed order, or unsold
+            # and paid out by auto-redeem. The wallet can't tell which.
+            recorded = recorded[0], held[1]
+            note = (
+                f"payout unknown: the buy's delayed sale (order "
+                f"{position.get('clob_order_id') or '?'}) couldn't be read"
+            )
     # Still in the wallet: ours to redeem. Recorded but gone (per side):
     # auto-redeem paid it, e.g. the winning side, leaving the worthless one.
     # Capped at the recorded shares: other positions may share the balance.
     due = sum(min(h, r) * rate for r, h, rate in zip(recorded, held, rates))
     paid = sum(max(r - h, 0.0) * rate for r, h, rate in zip(recorded, held, rates))
     payout = due + paid
-    return Claim(position, resolved=True, payout=payout, auto=due < 1e-6 and paid > 0)
+    return Claim(
+        position, resolved=True, payout=payout, note=note, auto=due < 1e-6 and paid > 0
+    )
+
+
+def sale_fills(client, positions: list[dict]) -> dict[str, float]:
+    """{position id: shares sold} for positions whose buy-time sale was
+    delayed (pending="sale"), read from the order. Orders that can't be read
+    or haven't settled are left out."""
+    out = {}
+    for p in positions:
+        if p.get("pending") != "sale" or not p.get("clob_order_id"):
+            continue
+        try:
+            order = client.get_order(order_id=p["clob_order_id"])
+        except Exception:
+            continue
+        if str(order.status).lower() in ("delayed", "live"):
+            continue
+        out[p["position_id"]] = float(order.size_matched)
+    return out
 
 
 def _open_deposit_positions(storage: PositionStorage) -> tuple[list[dict], int]:
@@ -112,12 +145,15 @@ def _open_deposit_positions(storage: PositionStorage) -> tuple[list[dict], int]:
     return [p for p in rows if p.get("holder") == "deposit"], legacy
 
 
-def _claims(positions: list[dict], manager: WalletManager) -> list[Claim]:
+def _claims(
+    positions: list[dict], manager: WalletManager, sold: Optional[dict[str, float]] = None
+) -> list[Claim]:
     w3 = manager.web3()
+    sold = sold or {}
     out = []
     for p in positions:
         try:
-            out.append(assess(p, w3, manager.deposit_wallet))
+            out.append(assess(p, w3, manager.deposit_wallet, sold.get(p["position_id"])))
         except Exception as e:
             print(f"[{p['position_id'][:8]}] read failed: {e}", file=sys.stderr)
     return out
@@ -132,6 +168,9 @@ def _redeem(
     so a second position on it is recorded without another transaction.
     """
     pid = claim.position["position_id"]
+    if claim.note:
+        print(f"[{pid[:8]}] not recorded, {claim.note}; run redeem again later")
+        return False
     done = done if done is not None else {}
     cid = claim.position["condition_id"]
     if claim.payout > 0 and cid in done:
@@ -172,8 +211,16 @@ async def cmd(args) -> int:
             )
             return 1
 
+    client = None
+    sold: dict[str, float] = {}
+    if any(p.get("pending") == "sale" for p in positions):
+        try:
+            client = create_client()
+            sold = sale_fills(client, positions)
+        except Exception:
+            pass  # payouts that depend on the sale show as unknown
     try:
-        claims = [c for c in _claims(positions, manager) if c.resolved]
+        claims = [c for c in _claims(positions, manager, sold) if c.resolved]
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
@@ -186,6 +233,7 @@ async def cmd(args) -> int:
                 "side": c.position["position"],
                 "expected_payout": round(c.payout, 4),
                 "auto_redeemed": c.auto,
+                "note": c.note,
             }
             for c in claims
         ]
@@ -196,6 +244,8 @@ async def cmd(args) -> int:
         else:
             for r in rows:
                 done = "  (already paid by auto-redeem)" if r["auto_redeemed"] else ""
+                if r["note"]:
+                    done = f"  ({r['note']})"
                 print(
                     f"{r['position_id'][:8]}  {r['side']:<3}  ~{r['expected_payout']:.2f} pUSD  "
                     f"{r['market']}{done}"
@@ -208,7 +258,7 @@ async def cmd(args) -> int:
         print("Nothing resolved to redeem.")
         return 0
     try:
-        client = create_client()
+        client = client or create_client()
     except ConfigError as e:
         print(f"Refused: {e}", file=sys.stderr)
         return 1

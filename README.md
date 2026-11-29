@@ -131,7 +131,8 @@ The signing key sits in an environment variable, so keep only small amounts in t
 | `Insufficient pUSD` | Run `wallet status`: buying power is the deposit wallet's pUSD. Wrap USDC.e 1:1 into pUSD with Polymarket's CollateralOnramp (`0x93070a847efEf7F70739046A929D47a521F5B8ee`) |
 | `below this market's 5-share minimum` | Buy at least $5, or pass `--skip-sell` to keep both sides |
 | `buy` exit code `3` | The sale didn't fill, usually from thin liquidity; run `sell <position_id>` or hold both sides until `redeem` |
-| Exit code `4` | The relayer didn't confirm the split, or the exchange delayed the order; `positions` tags it `[split pending]` / `[sale pending]` and reads the wallet |
+| Exit code `4` | The relayer didn't confirm the split or merge, or the exchange delayed the order; `positions` tags it `[split pending]` / `[sale pending]` and reads the wallet, giving a pending position only shares the other positions don't claim |
+| `redeem` shows `payout unknown` | The buy-time sale was delayed and its order can't be read; nothing is recorded, run `redeem` again later |
 | `The price moved` | The order book fell below the confirmed floor; nothing was spent, so preview again |
 | Hedge scan finds nothing useful | Try another model with `--model` or `POLYCLAW_HEDGE_MODEL` |
 
