@@ -463,9 +463,9 @@ def test_pending_sale_payout_is_unknown_without_the_order():
 
 def test_pending_sale_payout_uses_the_orders_fill():
     w3 = _w3(_ctf(1, [0, 1], balance={111: 10_000_000}))
-    sold = assess(_pending_sale_pos(), w3, "0x" + "11" * 20, sale_sold=10.0)
+    sold = assess(_pending_sale_pos(), w3, "0x" + "11" * 20, fills={"0xo": 10.0})
     assert sold.payout == 0.0 and not sold.note
-    unsold = assess(_pending_sale_pos(), w3, "0x" + "11" * 20, sale_sold=0.0)
+    unsold = assess(_pending_sale_pos(), w3, "0x" + "11" * 20, fills={"0xo": 0.0})
     assert unsold.payout == 10.0 and unsold.auto
 
 
@@ -506,6 +506,52 @@ def test_sale_fills_read_settled_orders_only():
         _pos(position_id="a", pending="sale", clob_order_id="0xa"),
         _pos(position_id="b", pending="sale", clob_order_id="0xb"),
         _pos(position_id="c", pending="sale", clob_order_id="0xc"),
-        _pos(position_id="d", clob_order_id="0xa"),  # nothing pending
+        _pos(position_id="d", clob_order_id="0xd"),  # nothing pending
+        _pos(position_id="e", exits=[{"pending": True, "order_id": "0xe"},
+                                     {"order_id": "0xd"}]),  # a delayed exit sale
     ]
-    assert sale_fills(client, positions) == {"a": 10.0}
+    orders["0xd"] = orders["0xe"] = NS(status="MATCHED", size_matched="4")
+    assert sale_fills(client, positions) == {"0xa": 10.0, "0xe": 4.0}
+
+
+# ── redeem: a delayed exit sale or an unconfirmed merge ──────────────────
+
+
+def _pending_exit_pos(**exit_fields):
+    record = {"sold_shares": 0.0, "merged_shares": 0.0, "proceeds": 0.0, **exit_fields}
+    return _pos(condition_id="0x" + "ab" * 32, exits=[record])  # 10 YES recorded
+
+
+def test_pending_exit_sale_gone_tokens_are_unknown_without_the_order():
+    # YES won and the wallet has no YES: sold by the delayed exit, or unsold
+    # and paid by auto-redeem.
+    pos = _pending_exit_pos(pending=True, requested_shares=10.0, order_id="0xe")
+    claim = assess(pos, _w3(_ctf(1, [1, 0], balance={})), "0x" + "11" * 20)
+    assert claim.note and "unknown" in claim.note
+    assert claim.payout == 0.0
+
+
+def test_pending_exit_sale_payout_uses_the_orders_fill():
+    pos = _pending_exit_pos(pending=True, requested_shares=10.0, order_id="0xe")
+    w3 = _w3(_ctf(1, [1, 0], balance={}))
+    sold = assess(pos, w3, "0x" + "11" * 20, fills={"0xe": 10.0})
+    assert sold.payout == 0.0 and not sold.note
+    unsold = assess(pos, w3, "0x" + "11" * 20, fills={"0xe": 0.0})
+    assert unsold.payout == 10.0 and unsold.auto and not unsold.note
+
+
+def test_pending_merge_gone_pairs_are_not_auto_redeem_payout():
+    # 10 YES + 10 NO, merge of 10 not confirmed; the wallet holds neither.
+    pos = _pending_exit_pos(merge_pending_shares=10.0, merge_relayer_id="r1")
+    pos["sold_shares"] = 0.0
+    claim = assess(pos, _w3(_ctf(1, [1, 0], balance={})), "0x" + "11" * 20)
+    assert claim.note and "unknown" in claim.note
+    assert claim.payout == 0.0
+
+
+def test_pending_merge_with_tokens_still_held_is_known():
+    pos = _pending_exit_pos(merge_pending_shares=10.0, merge_relayer_id="r1")
+    pos["sold_shares"] = 0.0
+    held = {111: 10_000_000, 222: 10_000_000}
+    claim = assess(pos, _w3(_ctf(1, [1, 0], balance=held)), "0x" + "11" * 20)
+    assert claim.payout == 10.0 and not claim.note
