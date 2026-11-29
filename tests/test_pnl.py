@@ -321,7 +321,9 @@ def test_assess_reads_both_balances_at_one_block():
 # ── shared balances: positions on the same token split the wallet ────────
 
 
-from lib.pnl import allocate_shared, shared_holdings  # noqa: E402
+import pytest  # noqa: E402
+
+from lib.pnl import ContestedShares, allocate_shared, shared_holdings  # noqa: E402
 
 
 class TestAllocateShared:
@@ -437,6 +439,43 @@ def test_pending_merge_doesnt_take_another_positions_shares():
     wallet = _wallet({"111": 10.0})
     assert shared_holdings(b, [a, b], wallet) == (10.0, 0.0)
     assert shared_holdings(a, [a, b], wallet) == (0.0, 0.0)
+
+
+def test_two_pending_exit_sales_share_nothing_they_cant_both_cover():
+    # A's and B's delayed exit sales each asked for 10 YES; one filled, one
+    # was killed. The wallet's 10 YES belong to one of them, but which can't
+    # be told, so neither gets any, and `sell` refuses both.
+    pending = {"sold_shares": 0.0, "merged_shares": 0.0, "proceeds": 0.0, "pending": True,
+               "requested_shares": 10.0}
+    a = _pos(position_id="a", exits=[dict(pending)])
+    b = _pos(position_id="b", exits=[dict(pending)])
+    one_filled = _wallet({"111": 10.0})
+    assert shared_holdings(a, [a, b], one_filled) == (0.0, 0.0)
+    assert shared_holdings(b, [a, b], one_filled) == (0.0, 0.0)
+    for p in (a, b):
+        with pytest.raises(ContestedShares, match="positions close"):
+            shared_holdings(p, [a, b], one_filled, refuse_contested=True)
+    # Neither filled: the wallet covers both claims
+    assert shared_holdings(a, [a, b], _wallet({"111": 20.0}), refuse_contested=True) == (10.0, 0.0)
+
+
+def test_pending_split_cant_take_shares_a_pending_merge_may_still_hold():
+    # A: confirmed split, merge of its 10 pairs unconfirmed. B: split
+    # unconfirmed. The wallet's 10 YES + 10 NO are A's (merge failed) or
+    # B's (merge and split both landed).
+    merge = {"sold_shares": 0.0, "merged_shares": 0.0, "proceeds": 0.0,
+             "merge_pending_shares": 10.0, "merge_relayer_id": "r1"}
+    a = _pos(position_id="a", sold_shares=0.0, exits=[merge])
+    b = _pos(position_id="b", sold_shares=0.0, sell_proceeds=None, pending="split",
+             split_tx=None)
+    wallet = _wallet({"111": 10.0, "222": 10.0})
+    assert shared_holdings(b, [a, b], wallet) == (0.0, 0.0)
+    with pytest.raises(ContestedShares):
+        shared_holdings(b, [a, b], wallet, refuse_contested=True)
+    # A position with only confirmed shares is never refused
+    c = _pos(position_id="c")
+    assert shared_holdings(c, [a, b, c], _wallet({"111": 20.0}), refuse_contested=True) == (
+        10.0, 0.0)
 
 
 def test_non_open_position_holds_nothing_even_with_a_recorded_claim():

@@ -398,11 +398,13 @@ def cmd_sell(args) -> int:
         market = asyncio.run(GammaClient().get_market(position["market_id"]))
         protocol = position.get("protocol", "v1")
         # Other open positions on the same tokens share the wallet balance:
-        # sell and merge only this position's part of it.
+        # sell and merge only this position's part of it. Refused when
+        # unconfirmed outcomes leave it unclear whose shares are left.
         held, held_other = shared_holdings(
             position,
             storage.get_open(),
             lambda token: manager.token_balance(manager.deposit_wallet, token, protocol),
+            refuse_contested=True,
         )
         plan = plan_sell(
             position,

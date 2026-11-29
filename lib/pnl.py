@@ -12,7 +12,9 @@ the recorded trades otherwise. One wallet holds every position, so two
 positions on the same token share its balance: `shared_holdings` splits it,
 each position getting at most what it recorded. Shares an unconfirmed
 split, a delayed sale or an unconfirmed merge may have changed are served
-last, from what the settled records leave. Positions recorded before
+last, from what the settled records leave; when several positions have such
+claims on a token and the leftover can't cover them all, none of them gets
+any (whose shares are left can't be told). Positions recorded before
 polyclaw 0.3.0 lack the buy's sale proceeds; their cost uses the preview
 estimate and is flagged `cost_estimated`.
 """
@@ -82,6 +84,11 @@ def uncertain_claim(position: dict, token_id: str) -> float:
     return min(uncertain, claim)
 
 
+class ContestedShares(ValueError):
+    """Unconfirmed outcomes on several positions claim more of a token than
+    the wallet has left for them, so it can't be told whose shares remain."""
+
+
 def allocate_shared(balance: float, claims: list[float]) -> list[float]:
     """Split one token balance between the positions that hold it.
 
@@ -98,14 +105,21 @@ def allocate_shared(balance: float, claims: list[float]) -> list[float]:
 
 
 def shared_holdings(
-    position: dict, positions: list[dict], balance_of: Callable[[str], float]
+    position: dict,
+    positions: list[dict],
+    balance_of: Callable[[str], float],
+    *,
+    refuse_contested: bool = False,
 ) -> tuple[float, float]:
     """(your side, other side) of the wallet's balance that belongs to `position`.
 
     `positions` = the stored positions (only open ones on the same wallet
     count); `balance_of(token_id)` reads the wallet's balance of a token.
     Settled claims are served first, then uncertain ones (`uncertain_claim`)
-    from what's left. A position that isn't open holds nothing.
+    from what's left. If several positions have uncertain claims and what's
+    left can't cover them all, they get none of it; with `refuse_contested`
+    (used by `sell`), raise ContestedShares instead when `position` is one of
+    them. A position that isn't open holds nothing.
     """
     if position.get("status") != "open":
         return 0.0, 0.0
@@ -128,8 +142,25 @@ def shared_holdings(
         settled = [token_claim(p, token) - u for p, u in zip(owners, uncertain)]
         balance = balance_of(token)
         first = allocate_shared(balance, settled)
-        rest = allocate_shared(balance - sum(first), uncertain)
-        out.append(first[0] + rest[0])
+        left = balance - sum(first)
+        claimants = [p for p, u in zip(owners, uncertain) if u > 0]
+        if len(claimants) > 1 and left < sum(uncertain) - 1e-9:
+            # Which of the unconfirmed outcomes happened decides whose shares
+            # these are: count none of them as anyone's.
+            if refuse_contested and uncertain[0] > 0 and left >= 0.01:
+                others = ", ".join(p.get("position_id", "?")[:8] for p in claimants[1:])
+                raise ContestedShares(
+                    f"Can't tell whether the wallet's {left:g} shares left of this token "
+                    f"belong to this position or to {others}: they have unconfirmed splits, "
+                    "sales or merges that claim more than that. Run `polyclaw positions` "
+                    "and try again in a minute (a split or merge may still land). If it "
+                    "doesn't clear, check the orders on polymarket.com and close the position "
+                    "whose shares are gone with `polyclaw positions close <id>`."
+                )
+            rest = 0.0
+        else:
+            rest = allocate_shared(left, uncertain)[0]
+        out.append(first[0] + rest)
     return out[0], out[1]
 
 

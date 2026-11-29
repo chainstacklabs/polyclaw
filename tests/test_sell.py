@@ -507,3 +507,27 @@ def test_cmd_sell_merge_only_needs_no_min_price(tmp_path, monkeypatch):
     sell.cmd_sell(args)
     client.merge_positions.assert_called_once()
     client.place_market_order.assert_not_called()
+
+
+def test_cmd_sell_refuses_when_unconfirmed_claims_overlap(tmp_path, monkeypatch, capsys):
+    from argparse import Namespace
+
+    # abcd and ffff each sold 10 YES with a delayed order; one filled. The
+    # wallet's 10 YES are one of theirs: neither may sell them.
+    sell, client = _cmd_sell_env(tmp_path, monkeypatch, {"111": 10.0, "222": 0.0})
+    storage = sell.PositionStorage()
+    storage.add(PositionEntry(
+        position_id="ffff0000", market_id="559651", question="q", position="YES",
+        token_id="111", entry_time="t", entry_amount=10, entry_price=0.3, split_tx="0xs",
+        condition_id="0xcond", holder="deposit", unwanted_token_id="222", sold_shares=10,
+    ))
+    pending = {"sold_shares": 0.0, "merged_shares": 0.0, "proceeds": 0.0, "pending": True,
+               "requested_shares": 10.0, "order_id": "0xo"}
+    storage.record_exit("abcd1234-0000", dict(pending), close=False)
+    storage.record_exit("ffff0000", dict(pending), close=False)
+    args = Namespace(position_id="ffff", shares=None, slippage=5.0, min_price=0.01,
+                     yes=True, json=False)
+    assert sell.cmd_sell(args) == 1
+    client.place_market_order.assert_not_called()
+    client.merge_positions.assert_not_called()
+    assert "positions close" in capsys.readouterr().err
