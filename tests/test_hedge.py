@@ -71,3 +71,54 @@ def test_analyze_reports_the_failure_not_no_implication(empty_llm, capsys):
     out = capsys.readouterr()
     assert "No logical implication" not in out.out
     assert "returned no text" in out.err
+
+
+class TestReplyParsing:
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            '```json\n{"implies": []}\n```',
+            '```JSON\n{"implies": []}\n```',
+            '```\n{"implies": []}\n```',
+            'Here you go:\n```json\n{"implies": []}\n```\nDone.',
+            '{"implies": []}',
+        ],
+    )
+    def test_any_fence_or_none(self, reply):
+        assert hedge.extract_json_from_response(reply) == {"implies": []}
+
+
+class TestMatching:
+    def _lookup(self):
+        markets = [_market(1), _market(2)]
+        return {m.id: m for m in markets}, {m.question.lower(): m for m in markets}
+
+    def test_unknown_id_with_empty_question_matches_nothing(self):
+        by_id, by_q = self._lookup()
+        assert hedge.match_market_to_list("999", "", by_id, by_q) is None
+
+    def test_question_still_matches(self):
+        by_id, by_q = self._lookup()
+        assert hedge.match_market_to_list("999", "q2?", by_id, by_q).id == "2"
+
+
+class TestFlags:
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["scan", "--model", "x/y", "--json"],
+            ["--model", "x/y", "--json", "scan"],
+            ["--json", "scan", "--model", "x/y"],
+        ],
+    )
+    def test_json_and_model_before_or_after_the_subcommand(self, argv):
+        args = hedge.build_parser().parse_args(argv)
+        assert (args.command, args.model, args.json) == ("scan", "x/y", True)
+
+    def test_defaults(self):
+        args = hedge.build_parser().parse_args(["analyze", "1", "2"])
+        assert args.json is False
+        assert args.model == hedge.DEFAULT_MODEL
+
+    def test_default_tier_includes_tier_3(self):
+        assert hedge.build_parser().parse_args(["scan"]).tier == 3

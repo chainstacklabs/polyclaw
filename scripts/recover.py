@@ -100,7 +100,11 @@ async def cmd(args) -> int:
             print(f"\n{len(todo)} action(s) available. Run `polyclaw recover run --yes`.")
         return 0
     if not args.yes:
-        print("\nPREVIEW ONLY - re-run with --yes to send. Needs a little POL for gas.")
+        # stderr under --json, so stdout stays one JSON document
+        print(
+            "\nPREVIEW ONLY - re-run with --yes to send. Needs a little POL for gas.",
+            file=sys.stderr if args.json else sys.stdout,
+        )
         return 0
 
     failed = 0

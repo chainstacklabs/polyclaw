@@ -58,3 +58,42 @@ def test_redeem_payout_counts_both_sides():
     assert expected_payout(10, 4, "YES", [0, 1], 1) == 4
     # Unresolved
     assert expected_payout(10, 4, "YES", [], 0) == 0
+
+
+def test_recover_run_json_preview_keeps_stdout_pure_json(monkeypatch, capsys):
+    import asyncio
+    import json
+    from argparse import Namespace
+
+    import recover
+    from lib.legacy import Action, Holding
+
+    holding = Holding(condition_id="0xc", collateral_name="pUSD", collateral="0xp",
+                      yes_id=1, no_id=2, yes=2_000_000, no=2_000_000, resolved=False)
+
+    class _Manager:
+        is_configured = True
+        address = "0xsigner"
+
+        def web3(self):
+            return None
+
+    class _Scanner:
+        def __init__(self, w3, address):
+            pass
+
+        def holdings(self, cid):
+            return [holding]
+
+    async def ids(args):
+        return ["0xc"]
+
+    monkeypatch.setattr(recover, "WalletManager", _Manager)
+    monkeypatch.setattr(recover, "LegacyScanner", _Scanner)
+    monkeypatch.setattr(recover, "_condition_ids", ids)
+    monkeypatch.setattr(recover, "plan_action", lambda h: Action("merge", h, 2_000_000))
+    args = Namespace(command="run", json=True, yes=False, condition=None, market=None)
+    assert asyncio.run(recover.cmd(args)) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out)[0]["action"] == "merge"
+    assert "PREVIEW ONLY" in out.err

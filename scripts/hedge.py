@@ -130,11 +130,10 @@ def extract_json_from_response(text: str) -> dict | None:
     """
     text = text.strip()
 
-    # Remove markdown code blocks
-    if "```json" in text:
-        text = text.split("```json")[1]
-    if "```" in text:
-        text = text.split("```")[0]
+    # Take the inside of a markdown fence: ```json, ```JSON or plain ```
+    fenced = re.search(r"```[A-Za-z]*\s*(.*?)```", text, re.DOTALL)
+    if fenced:
+        text = fenced.group(1)
     text = text.strip()
 
     # Try direct parse
@@ -170,14 +169,17 @@ def match_market_to_list(
     if market_id in markets_by_id:
         return markets_by_id[market_id]
 
-    # Question match (case insensitive)
-    question_lower = market_question.lower().strip()
+    # Question match (case insensitive). An empty question matches nothing:
+    # "" is a substring of every question.
+    question_lower = (market_question or "").lower().strip()
+    if not question_lower:
+        return None
     if question_lower in markets_by_question:
         return markets_by_question[question_lower]
 
     # Fuzzy match - substring
     for q, market in markets_by_question.items():
-        if question_lower in q or q in question_lower:
+        if q and (question_lower in q or q in question_lower):
             return market
 
     return None
@@ -521,25 +523,34 @@ async def cmd_analyze(args):
 # =============================================================================
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Hedge discovery - find covering portfolios")
     parser.add_argument("--json", action="store_true", help="JSON output")
     parser.add_argument("--model", default=DEFAULT_MODEL, help=f"LLM model (default: {DEFAULT_MODEL})")
+    # --json and --model also work after the subcommand; SUPPRESS keeps a
+    # missing one from resetting the value given before it.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
+    common.add_argument("--model", default=argparse.SUPPRESS, help=f"LLM model (default: {DEFAULT_MODEL})")
     subparsers = parser.add_subparsers(dest="command", help="Commands")
 
     # Scan command
-    scan_parser = subparsers.add_parser("scan", help="Scan markets for hedges")
+    scan_parser = subparsers.add_parser("scan", parents=[common], help="Scan markets for hedges")
     scan_parser.add_argument("--query", "-q", help="Search query to filter markets")
     scan_parser.add_argument("--limit", type=int, default=20, help="Number of markets to scan (default: 20)")
     scan_parser.add_argument("--min-coverage", type=float, default=0.85, help="Minimum coverage threshold (default: 0.85)")
-    scan_parser.add_argument("--tier", type=int, default=2, help="Maximum tier to include (1=best, default: 2)")
+    scan_parser.add_argument("--tier", type=int, default=3, help="Maximum tier to include (1=best, default: 3)")
 
     # Analyze command
-    analyze_parser = subparsers.add_parser("analyze", help="Analyze specific market pair")
+    analyze_parser = subparsers.add_parser("analyze", parents=[common], help="Analyze specific market pair")
     analyze_parser.add_argument("market_id_1", help="First market ID")
     analyze_parser.add_argument("market_id_2", help="Second market ID")
     analyze_parser.add_argument("--min-coverage", type=float, default=0.85, help="Minimum coverage threshold")
+    return parser
 
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
 
     if args.command == "scan":

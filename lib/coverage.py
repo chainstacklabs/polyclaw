@@ -92,14 +92,6 @@ def classify_tier(coverage: float) -> tuple[int, str]:
     return 4, "LOW"
 
 
-def get_tier_description(tier: int) -> str:
-    """Get description for a tier number."""
-    for _, t, label, desc in TIER_THRESHOLDS:
-        if t == tier:
-            return desc
-    return "speculative"
-
-
 # =============================================================================
 # PORTFOLIO BUILDING
 # =============================================================================

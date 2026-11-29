@@ -77,3 +77,33 @@ def test_reply_cut_by_a_provider_error_is_retried():
     # a fragment and parses as a wrong (or no) answer.
     llm = _llm([_reply('{"implications": [', "error"), _reply("ok")])
     assert asyncio.run(llm.complete([{"role": "user", "content": "hi"}])) == "ok"
+
+
+def _status_llm(statuses: list[int]) -> tuple[LLMClient, list[int]]:
+    def handler(request: httpx.Request) -> httpx.Response:
+        code = statuses.pop(0)
+        return httpx.Response(code, json=_reply("ok") if code == 200 else {})
+
+    llm = LLMClient(model="m", api_key="k")
+    llm._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return llm, statuses
+
+
+@pytest.mark.parametrize("code", [429, 502, 503, 504])
+def test_gateway_errors_are_retried(code):
+    llm, left = _status_llm([code, 200])
+    assert asyncio.run(llm.complete([{"role": "user", "content": "hi"}])) == "ok"
+    assert left == []
+
+
+def test_persistent_gateway_error_raises_it():
+    llm, _ = _status_llm([503] * llm_client.LLM_MAX_RETRIES)
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(llm.complete([{"role": "user", "content": "hi"}]))
+
+
+def test_client_errors_are_not_retried():
+    llm, left = _status_llm([401, 200])
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(llm.complete([{"role": "user", "content": "hi"}]))
+    assert left == [200]
