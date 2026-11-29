@@ -38,3 +38,19 @@ def test_none_when_trades_dont_add_up_or_fail():
     assert matched_gross(_client([trade]), _order(("t1",))) is None  # 3 of 5 shares
     broken = NS(list_account_trades=lambda id: (_ for _ in ()).throw(RuntimeError("down")))
     assert matched_gross(broken, _order(("t1",))) is None
+
+
+def test_empty_associate_trades_reads_the_tokens_account_trades():
+    # SDK 0.20.1: associate_trades may be omitted (empty). Find the order's
+    # trades among the account's trades on its token.
+    calls = []
+    ours = NS(id="t1", taker_order_id="0xorder", size=5, price=0.38, maker_orders=[_maker(0.38, 5)])
+    other = NS(id="t0", taker_order_id="0xelse", size=9, price=0.5, maker_orders=[_maker(0.5, 9)])
+
+    def list_account_trades(**kw):
+        calls.append(kw)
+        return [NS(items=[other, ours])]
+
+    client = NS(list_account_trades=list_account_trades)
+    assert abs(matched_gross(client, _order(())) - 1.90) < 1e-9
+    assert calls == [{"asset_id": TOKEN}]

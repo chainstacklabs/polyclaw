@@ -301,12 +301,19 @@ def matched_gross(client, order) -> Optional[float]:
 
     Each resting order it hit pays its own price; one on the other outcome
     token (matched by merging) pays 1 - its price. None when the trades can't
-    be read or don't add up to the order's matched size.
+    be read or don't add up to the order's matched size. The SDK may leave
+    `associate_trades` empty: then the account's trades on the order's token
+    are searched for it.
     """
+    matched = float(order.size_matched)
     total = shares = 0.0
     try:
-        for trade_id in order.associate_trades:
-            for page in client.list_account_trades(id=trade_id):
+        if order.associate_trades:
+            queries = [{"id": trade_id} for trade_id in order.associate_trades]
+        else:
+            queries = [{"asset_id": str(order.asset_id)}]
+        for query in queries:
+            for page in client.list_account_trades(**query):
                 for trade in page.items:
                     if trade.taker_order_id != order.id:
                         continue
@@ -320,9 +327,11 @@ def matched_gross(client, order) -> Optional[float]:
                     else:
                         total += float(trade.size) * float(trade.price)
                         shares += float(trade.size)
+                if not order.associate_trades and shares >= matched - 0.01:
+                    break  # all its shares found; skip older pages
     except Exception:
         return None
-    if shares <= 0 or abs(shares - float(order.size_matched)) > 0.01:
+    if shares <= 0 or abs(shares - matched) > 0.01:
         return None
     return total
 
