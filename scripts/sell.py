@@ -26,7 +26,7 @@ import sys
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional, Union
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -122,13 +122,14 @@ def plan_sell(
     shares: Optional[float] = None,
     slippage_pct: float = DEFAULT_SLIPPAGE_PCT,
     min_price: Optional[float] = None,
-    builder_rate: float = 0.0,
+    builder_rate: Union[float, Callable[[], float]] = 0.0,
 ) -> SellPlan:
     """Validate a sell and work out what it will do. Raises ValueError if refused.
 
     `held_shares` / `held_other` = the position's share of the wallet balance.
     `min_price` = the floor the user confirmed: refuse if the book has moved
-    so far that the new floor would sit below it.
+    so far that the new floor would sit below it. `builder_rate` may be a
+    function: it's called only when the plan sells (a merge pays no fee).
     """
     pid = position["position_id"]
     if position.get("status") != "open":
@@ -180,6 +181,8 @@ def plan_sell(
         sell_shares = _floor_shares(shares)
 
     est_price = sell_floor = 0.0
+    if callable(builder_rate):
+        builder_rate = builder_rate() if sell_shares > 0 else 0.0
     if sell_shares > 0:
         try:
             est_price = estimate(position["token_id"], sell_shares)
@@ -397,13 +400,18 @@ def cmd_sell(args) -> int:
             raise ValueError("No deposit wallet. Run `polyclaw wallet setup` first.")
         market = asyncio.run(GammaClient().get_market(position["market_id"]))
         protocol = position.get("protocol", "v1")
+        # Both sides at one block: a pending merge landing between two reads
+        # would mix two states (e.g. this position's YES but not its NO).
+        block = manager.web3().eth.block_number
         # Other open positions on the same tokens share the wallet balance:
         # sell and merge only this position's part of it. Refused when
         # unconfirmed outcomes leave it unclear whose shares are left.
         held, held_other = shared_holdings(
             position,
             storage.get_open(),
-            lambda token: manager.token_balance(manager.deposit_wallet, token, protocol),
+            lambda token: manager.token_balance(
+                manager.deposit_wallet, token, protocol, block=block
+            ),
             refuse_contested=True,
         )
         plan = plan_sell(
@@ -415,7 +423,7 @@ def cmd_sell(args) -> int:
             shares=args.shares,
             slippage_pct=args.slippage,
             min_price=args.min_price,
-            builder_rate=builder_taker_rate(),
+            builder_rate=builder_taker_rate,
         )
     except (ValueError, ConfigError) as e:
         print(f"Refused: {e}", file=sys.stderr)

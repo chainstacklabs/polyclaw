@@ -84,15 +84,21 @@ class WalletManager:
             ),
         )
 
-    def token_balance(self, owner: str, token_id: str, protocol: str = "v1") -> float:
-        """Outcome-token balance (shares): CTF for v1 markets, PositionManager for v2."""
+    def token_balance(
+        self, owner: str, token_id: str, protocol: str = "v1", block="latest"
+    ) -> float:
+        """Outcome-token balance (shares): CTF for v1 markets, PositionManager for v2.
+
+        `block` = the block to read at, to read several balances at one state."""
         w3 = self.web3()
         if protocol == "v2":
             address, abi = CONTRACTS["POSITION_MANAGER"], POSITION_MANAGER_ABI
         else:
             address, abi = CONTRACTS["CTF"], CTF_ABI
         ledger = w3.eth.contract(address=Web3.to_checksum_address(address), abi=abi)
-        raw = ledger.functions.balanceOf(Web3.to_checksum_address(owner), int(token_id)).call()
+        raw = ledger.functions.balanceOf(Web3.to_checksum_address(owner), int(token_id)).call(
+            block_identifier=block
+        )
         return raw / 1e6
 
     def check_approvals(self) -> Optional[bool]:

@@ -399,7 +399,10 @@ def test_cmd_sell_reads_only_its_share_and_exits_4_on_pending(tmp_path, monkeypa
     class _Manager:
         deposit_wallet = "0xdeposit"
 
-        def token_balance(self, owner, token, protocol):
+        def web3(self):
+            return _CHAIN
+
+        def token_balance(self, owner, token, protocol, block="latest"):
             return {"111": 20.0, "222": 10.0}[token]
 
     class _Gamma:
@@ -440,7 +443,10 @@ def test_cmd_sell_pending_sale_that_cant_be_recorded_still_exits_4(tmp_path, mon
     class _Manager:
         deposit_wallet = "0xdeposit"
 
-        def token_balance(self, owner, token, protocol):
+        def web3(self):
+            return _CHAIN
+
+        def token_balance(self, owner, token, protocol, block="latest"):
             return {"111": 10.0, "222": 0.0}[token]
 
     class _Gamma:
@@ -462,6 +468,9 @@ def test_cmd_sell_pending_sale_that_cant_be_recorded_still_exits_4(tmp_path, mon
     assert "disk full" in out.err and '"order_id": "0xorder"' in out.err
 
 
+_CHAIN = MagicMock()  # web3 stand-in: only eth.block_number is read
+
+
 def _cmd_sell_env(tmp_path, monkeypatch, balances):
     import sell
 
@@ -470,7 +479,10 @@ def _cmd_sell_env(tmp_path, monkeypatch, balances):
     class _Manager:
         deposit_wallet = "0xdeposit"
 
-        def token_balance(self, owner, token, protocol):
+        def web3(self):
+            return _CHAIN
+
+        def token_balance(self, owner, token, protocol, block="latest"):
             return balances[token]
 
     class _Gamma:
@@ -531,3 +543,67 @@ def test_cmd_sell_refuses_when_unconfirmed_claims_overlap(tmp_path, monkeypatch,
     client.place_market_order.assert_not_called()
     client.merge_positions.assert_not_called()
     assert "positions close" in capsys.readouterr().err
+
+
+def test_cmd_sell_reads_both_sides_at_one_block(tmp_path, monkeypatch):
+    from argparse import Namespace
+    from types import SimpleNamespace as NS
+
+    # abcd's merge of its 10 pairs is unconfirmed; ffff holds 10 settled YES.
+    # The merge lands between the YES and the NO read: mixing the two states
+    # would give abcd 10 YES (ffff's) and 0 NO, and sell them.
+    sell, client = _cmd_sell_env(tmp_path, monkeypatch, {})
+    storage = sell.PositionStorage()
+    storage.add(PositionEntry(
+        position_id="ffff0000", market_id="559651", question="q", position="YES",
+        token_id="111", entry_time="t", entry_amount=10, entry_price=0.3, split_tx="0xs",
+        condition_id="0xcond", holder="deposit", unwanted_token_id="222", sold_shares=10,
+    ))
+    storage.record_exit("abcd1234-0000", {
+        "merged_shares": 0.0, "merge_pending_shares": 10.0, "merge_relayer_id": "r1",
+        "sold_shares": 0.0, "proceeds": 0.0,
+    }, close=False)
+    before, after = {"111": 20.0, "222": 10.0}, {"111": 10.0, "222": 0.0}
+
+    class _Manager:
+        deposit_wallet = "0xdeposit"
+        reads = 0
+
+        def web3(self):
+            return NS(eth=NS(block_number=100))  # before the merge landed
+
+        def token_balance(self, owner, token, protocol, block="latest"):
+            if block == 100:
+                return before[token]
+            _Manager.reads += 1
+            return (before if _Manager.reads == 1 else after)[token]
+
+    monkeypatch.setattr(sell, "WalletManager", _Manager)
+    args = Namespace(position_id="abcd", shares=None, slippage=5.0, min_price=0.01,
+                     yes=True, json=False)
+    sell.cmd_sell(args)
+    client.place_market_order.assert_not_called()  # never sells ffff's YES
+    assert client.merge_positions.call_args.kwargs["amount"] == 10_000_000
+
+
+def test_merge_only_exit_skips_the_builder_fee_lookup(tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    from lib.trading import ConfigError
+
+    sell, client = _cmd_sell_env(tmp_path, monkeypatch, {"111": 10.0, "222": 10.0})
+
+    def lookup_down():
+        raise ConfigError("Could not read the builder fee")
+
+    monkeypatch.setattr(sell, "builder_taker_rate", lookup_down)
+    args = Namespace(position_id="abcd", shares=None, slippage=5.0, min_price=None,
+                     yes=True, json=False)
+    assert sell.cmd_sell(args) == 0
+    client.merge_positions.assert_called_once()
+    # A plan that sells still needs it
+    sell, client = _cmd_sell_env(tmp_path / "b", monkeypatch, {"111": 10.0, "222": 0.0})
+    monkeypatch.setattr(sell, "builder_taker_rate", lookup_down)
+    args.min_price = 0.01
+    assert sell.cmd_sell(args) == 1
+    client.place_market_order.assert_not_called()
