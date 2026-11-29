@@ -157,8 +157,11 @@ def create_client():
     return client
 
 
-def set_trading_approvals(client) -> int:
+def set_trading_approvals(client, neg_risk_adapter_approved: Optional[bool]) -> int:
     """Grant the deposit wallet's missing trading approvals in small batches.
+
+    Also grants the NegRiskAdapter CTF approval the SDK leaves out (needed to
+    sell on neg-risk markets) unless `neg_risk_adapter_approved` is True.
 
     ``setup_trading_approvals()`` relays every missing approval (17 on a new
     wallet) as one batch, which the relayer rejects (Cloudflare 400). Raises
@@ -168,6 +171,8 @@ def set_trading_approvals(client) -> int:
     Returns the number of approvals sent.
     """
     from polymarket.calls import erc20_approval_call, erc1155_set_approval_for_all_call
+
+    from lib.contracts import CONTRACTS
 
     missing = client.get_trading_approvals_state().missing
     calls = [
@@ -179,6 +184,15 @@ def set_trading_approvals(client) -> int:
         )
         for a in missing.erc1155
     ]
+    # Missing, or unknown (no RPC): granting it twice is harmless.
+    if neg_risk_adapter_approved is not True:
+        calls.append(
+            erc1155_set_approval_for_all_call(
+                token_address=CONTRACTS["CTF"],
+                operator=CONTRACTS["NEG_RISK_ADAPTER"],
+                approved=True,
+            )
+        )
     batches = [
         calls[i : i + APPROVAL_BATCH_SIZE] for i in range(0, len(calls), APPROVAL_BATCH_SIZE)
     ]
