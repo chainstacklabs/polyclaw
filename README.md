@@ -80,13 +80,13 @@ Send pUSD to the deposit wallet address. pUSD on the signing wallet isn't buying
 
 | Area | What the agent can do |
 |---|---|
-| Markets | Trending by 24h volume, keyword search, market details; standard and Protocol V2 markets |
+| Markets | Trending by 24h volume, keyword search, market details with outcome names and resolution; standard and Protocol V2 markets |
 | Buy | Split pUSD into YES + NO, then sell the side you don't want with a fill-and-kill order and a price floor |
 | Sell | Merge leftover YES + NO pairs back to pUSD at $1 each, then sell the rest; `--shares` sells part |
 | Positions | P&L from what each position cost, what the wallet holds now, and pUSD already back |
 | Redeem | Claim pUSD from resolved markets, gasless; records payouts Polymarket already auto-redeemed |
 | Hedges | LLM scan for pairs where one market logically implies another, with coverage tiers |
-| Safety | Preview by default, a spend limit per buy, Polymarket's minimum order sizes checked before spending |
+| Safety | Preview by default, the confirmed price floor enforced (`--min-price`), a spend limit per buy, Polymarket's minimum order sizes checked before spending |
 
 ## Commands
 
@@ -96,14 +96,16 @@ Run from the skill directory with `uv run python scripts/polyclaw.py <command>`:
 |---|---|
 | `markets trending` / `markets search "<query>"` / `market <id>` | Browse markets |
 | `wallet setup` / `wallet status` / `wallet deposit <amount>` | Deposit wallet |
-| `buy <market_id> YES\|NO <amount>` | Preview a buy; add `--yes` to run it |
-| `sell <position_id>` | Preview a full exit; add `--yes` to run it |
+| `buy <market_id> YES\|NO <amount>` | Preview a buy; it prints the command that runs it (`--yes --min-price <floor>`) |
+| `sell <position_id>` | Preview a full exit (`--shares` for part); it prints the command that runs it |
 | `positions` / `position <id>` | P&L; `--all` includes closed positions |
 | `redeem list` / `redeem all` | Claim resolved positions |
 | `hedge scan` / `hedge analyze <id1> <id2>` | Find or check hedging pairs |
 | `recover scan` / `recover run` | Tokens left on the signing wallet by PolyClaw 0.1.0 |
 
-**How a buy works:** `$10` of pUSD splits into 10 YES + 10 NO. Buying YES sells the 10 NO at no less than 10% under what the order book pays for 10 NO (if bids are at $0.35, the floor is $0.32; `--slippage` to change), so you hold 10 YES for $6.50–$6.80. If that sale doesn't fill, `buy` exits with code `3`: you hold both sides, which is hedged, not lost.
+**How a buy works:** `$10` of pUSD splits into 10 YES + 10 NO. Buying YES sells the 10 NO at no less than 10% under what the order book pays for 10 NO (if bids are at $0.35, the floor is $0.31; `--slippage` to change), so you hold 10 YES for $6.50–$6.90 before Polymarket's taker fee. If that sale doesn't fill, `buy` exits with code `3`: you hold both sides, which is hedged, not lost.
+
+**Exit codes** of `buy` and `sell`: `0` done, `1` nothing spent, `3` partly done, `4` sent but not confirmed or not recorded (don't retry; check `positions`).
 
 ## Environment variables
 
@@ -129,6 +131,8 @@ The signing key sits in an environment variable, so keep only small amounts in t
 | `Insufficient pUSD` | Run `wallet status`: buying power is the deposit wallet's pUSD. Wrap USDC.e 1:1 into pUSD with Polymarket's CollateralOnramp (`0x93070a847efEf7F70739046A929D47a521F5B8ee`) |
 | `below this market's 5-share minimum` | Buy at least $5, or pass `--skip-sell` to keep both sides |
 | `buy` exit code `3` | The sale didn't fill, usually from thin liquidity; run `sell <position_id>` or hold both sides until `redeem` |
+| Exit code `4` | The relayer didn't confirm the split, or the exchange delayed the order; `positions` tags it `[split pending]` / `[sale pending]` and reads the wallet |
+| `The price moved` | The order book fell below the confirmed floor; nothing was spent, so preview again |
 | Hedge scan finds nothing useful | Try another model with `--model` or `POLYCLAW_HEDGE_MODEL` |
 
 **Upgrading from PolyClaw 0.1.0:** it traded from the signing wallet, and after Polymarket's April 28, 2026 upgrade its buys left tokens no order book accepts. Run `recover scan`, then `recover run --yes` to merge them back to pUSD or redeem them; it needs a little POL for gas.

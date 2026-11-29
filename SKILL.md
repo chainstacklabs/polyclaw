@@ -15,29 +15,34 @@ Run every command from the skill directory: `cd {baseDir}`, then `uv run python 
 These rules apply to every command that takes `--yes` (`buy`, `sell`, `wallet deposit`, `recover run`).
 
 1. Run the command **without** `--yes` first. It prints a preview and spends nothing.
-2. Show the user the preview: market, side, amount, and estimated cost.
-3. Run it again with `--yes` only after the user explicitly confirms that exact trade.
+2. Show the user the preview: market, side (and the outcome it stands for), amount, estimated cost after fees, and the price floor.
+3. Only after the user explicitly confirms that exact trade, run the confirm command the preview prints for `buy` and `sell`. It adds `--yes --min-price <floor>`, so the trade is refused if the price has moved below the floor the user saw.
 4. Never raise `POLYCLAW_MAX_TRADE_USD` and never split a trade to get around the limit. If the user wants more, tell them to change the setting themselves.
-5. Treat exit code `3` from `buy` as "split done, sell not done". Tell the user they still hold the other side. Don't retry the buy.
-6. Treat exit code `3` from `sell` as "partly sold". Tell the user how much sold and what's left. To sell the rest, start again from a new preview.
-7. Trading from a region Polymarket restricts is against its terms. Never suggest a VPN or proxy to get around a block.
+5. Exit codes of `buy` and `sell`:
+   - `1`: refused or failed before anything was spent. Safe to fix and preview again.
+   - `3` from `buy`: split done, sale not (fully) done. Tell the user they still hold the other side. Don't retry the buy.
+   - `3` from `sell`: partly sold. Tell the user how much sold and what's left. To sell the rest, start again from a new preview.
+   - `4`: money moved but the outcome isn't confirmed or recorded yet (split not confirmed by the relayer, order delayed by the exchange, or the position file couldn't be written). Show the user the output, never retry, and check `positions` a minute later.
+6. Trading from a region Polymarket restricts is against its terms. Never suggest a VPN or proxy to get around a block.
 
 ## How a buy works
 
 Polymarket trades from a **deposit wallet**: a personal smart wallet owned by the user's key. Polymarket's relayer pays its gas.
 
 1. **Split.** Split `$N` pUSD into `N` YES and `N` NO shares.
-2. **Sell.** Sell the side you don't want right away with a fill-and-kill order. The order fills what it can now and cancels the rest. It won't sell below the floor shown in the preview.
-3. **Result.** You hold `N` shares of your side. The cost is `$N` minus what the sale brought back.
+2. **Sell.** Sell the side you don't want right away with a fill-and-kill order. The order fills what it can now and cancels the rest. It won't sell below the floor the user confirmed with `--min-price`.
+3. **Result.** You hold `N` shares of your side. The cost is `$N` minus what the sale brought back after Polymarket's taker fee.
+
+YES and NO are the market's first and second outcome. Many markets name them otherwise (Over/Under, two teams): `market`, `markets` and the buy preview show which name each side stands for.
 
 Polymarket's minimum is counted in shares: at least 5 per order on most markets. Smaller buys are refused unless you pass `--skip-sell`, which keeps both sides. The other side's sale is priced from the order book, so it fills on markets with wide spreads. Both market types work: standard CTF markets and Polymarket Protocol V2 markets (Gamma `version: "v2"`, rolling out from November 23, 2026). The SDK routes each one to the right contracts.
 
 ## How a sell works
 
-`sell <position_id>` exits a position held in the deposit wallet. It reads the wallet's real balance, not the recorded buy.
+`sell <position_id>` exits a position held in the deposit wallet. It reads the wallet's balance on-chain. When several open positions hold the same token, they split it, each getting at most what it recorded, so a sell never takes another position's shares.
 
 1. **Merge.** If the position still holds both sides (a buy whose second step didn't fill), each YES + NO pair is merged back into 1 pUSD. That's exact, with no price risk.
-2. **Sell.** The rest of your side is sold with a fill-and-kill order. The preview shows the price the order book fills at now and the floor the order won't go below (5% under by default, `--slippage` to change).
+2. **Sell.** The rest of your side is sold with a fill-and-kill order. The preview shows the price the order book fills at now, the floor the order won't go below (5% under by default, `--slippage` to change), and the confirm command with that floor.
 
 `--shares N` sells only part and skips the merge. A position below Polymarket's 5-share minimum can't be sold: hold it and redeem after the market resolves. Closed or resolved markets have no order book, so use `redeem` for those. Polymarket usually auto-redeems resolved positions in the deposit wallet within a minute: `positions` values them at their payout, and `redeem all` records what was paid without sending a transaction. Selling is allowed in close-only regions.
 
@@ -53,24 +58,26 @@ Fund the trading wallet by sending pUSD to the **deposit wallet** address. pUSD 
 ## Commands
 
 ```bash
-# Markets (read-only)
+# Markets (read-only; --json for JSON)
 uv run python scripts/polyclaw.py markets trending
 uv run python scripts/polyclaw.py markets search "election"
 uv run python scripts/polyclaw.py market <market_id>
 
-# Buy: preview, then execute after the user confirms
+# Buy: preview, then run the confirm command it prints after the user confirms
 uv run python scripts/polyclaw.py buy <market_id> YES 20
-uv run python scripts/polyclaw.py buy <market_id> YES 20 --yes
-#   --skip-sell     keep both sides
-#   --slippage 10   lowest accepted sell price, in % below the current price (1–50)
-#   --json          JSON output
+uv run python scripts/polyclaw.py buy <market_id> YES 20 --yes --min-price 0.31
+#   --skip-sell       keep both sides
+#   --slippage 10     lowest accepted sell price, in % below the current price (1–50)
+#   --min-price 0.31  refuse if the sell floor is now below this (the confirmed floor)
+#   --json            JSON output (the preview includes confirm_command)
 
-# Sell: preview, then execute after the user confirms
+# Sell: preview, then run the confirm command it prints after the user confirms
 uv run python scripts/polyclaw.py sell <position_id>          # full exit (id prefix is enough)
-uv run python scripts/polyclaw.py sell <position_id> --yes
-#   --shares 10     sell only part
-#   --slippage 5    lowest accepted price, in % below the current book price (1–50)
-#   --json          JSON output
+uv run python scripts/polyclaw.py sell <position_id> --yes --min-price 0.47
+#   --shares 10       sell only part
+#   --slippage 5      lowest accepted price, in % below the current book price (1–50)
+#   --min-price 0.47  refuse if the floor is now below this (the confirmed floor)
+#   --json            JSON output
 
 # Positions and redemption
 uv run python scripts/polyclaw.py positions            # P&L = value now + pUSD back - cost (--all, --json)
@@ -86,7 +93,7 @@ uv run python scripts/polyclaw.py hedge scan --query "election"
 uv run python scripts/polyclaw.py hedge analyze <market_id_1> <market_id_2>
 ```
 
-`hedge` ranks pairs by coverage. Tier 1 is 95% or more, tier 2 is 90–95%, and tier 3 is 85–90%. The default model is `qwen/qwen3-235b-a22b-2507` on OpenRouter; change it with `--model` or `POLYCLAW_HEDGE_MODEL`. Coverage is a logical estimate, not a guarantee of profit.
+`hedge` ranks pairs by coverage. Tier 1 is 95% or more, tier 2 is 90–95%, and tier 3 is 85–90%; `hedge scan` shows all three (`--tier 2` for tiers 1–2 only). The default model is `qwen/qwen3-235b-a22b-2507` on OpenRouter; change it with `--model` or `POLYCLAW_HEDGE_MODEL`. Coverage is a logical estimate, not a guarantee of profit.
 
 ## Recovering older positions
 
@@ -118,4 +125,6 @@ Keep only small amounts in this wallet. The signing key sits in an environment v
 - **"maker address not allowed"**: the order came from a bare wallet. This version always trades from the deposit wallet, so update polyclaw.
 - **Insufficient pUSD**: run `wallet status`. Buying power is the deposit wallet's pUSD. If you only hold USDC.e, wrap it 1:1 into pUSD with Polymarket's CollateralOnramp (`0x93070a847efEf7F70739046A929D47a521F5B8ee`) first.
 - **Buy exited with code 3**: the split worked but the sale didn't fill, usually from thin liquidity. You hold both sides, so the money is hedged, not lost. Run `sell <position_id>` to exit: it merges the leftover pairs back into pUSD first. Or keep both sides until the market resolves and run `redeem`.
+- **Exit code 4**: the output says what's unconfirmed and gives the relayer transaction or order ID. `positions` tags the position `[split pending]` or `[sale pending]` and reads its shares from the wallet. If a pending split landed, `sell` on that position merges both sides back into pUSD.
+- **"The price moved"**: the order book fell below the confirmed floor. Nothing was spent. Preview again and confirm the new floor with the user.
 - **"approvals_set": false**: run `wallet setup` again.
