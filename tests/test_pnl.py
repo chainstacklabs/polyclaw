@@ -313,7 +313,7 @@ def test_assess_reads_both_balances_at_one_block():
     )
     w3 = _w3(ctf)
     w3.eth.block_number = 123
-    assess(_pos(condition_id="0x" + "ab" * 32), w3, "0x" + "11" * 20)
+    assess(_pos(sold_shares=0.0, condition_id="0x" + "ab" * 32), w3, "0x" + "11" * 20)
     assert len(reads) == 2
     assert all(kw == {"block_identifier": 123} for kw in reads)
 
@@ -586,6 +586,20 @@ def test_pending_merge_gone_pairs_are_not_auto_redeem_payout():
     claim = assess(pos, _w3(_ctf(1, [1, 0], balance={})), "0x" + "11" * 20)
     assert claim.note and "unknown" in claim.note
     assert claim.payout == 0.0
+
+
+def test_pending_exit_sale_doesnt_count_another_positions_tokens_as_held():
+    # A's delayed exit sold its 10 YES (the order can't be read); B still
+    # holds 10 YES. YES won: the wallet's 10 YES pay B, not A as well.
+    a = _pending_exit_pos(pending=True, requested_shares=10.0, order_id="0xe")
+    a["position_id"] = "a"
+    b = _pos(position_id="b", condition_id="0x" + "ab" * 32)
+    w3 = _w3(_ctf(1, [1, 0], balance={111: 10_000_000}))
+    claim_a = assess(a, w3, "0x" + "11" * 20, positions=[a, b])
+    assert claim_a.note and "unknown" in claim_a.note
+    assert claim_a.payout == 0.0
+    claim_b = assess(b, w3, "0x" + "11" * 20, positions=[a, b])
+    assert claim_b.payout == 10.0 and not claim_b.note
 
 
 def test_pending_merge_with_tokens_still_held_is_known():

@@ -31,7 +31,7 @@ from web3 import Web3  # noqa: E402
 
 from lib.contracts import CONTRACTS, CTF_ABI, POSITION_MANAGER_ABI  # noqa: E402
 from lib.payout import SIDE_INDEX, payout_rates  # noqa: E402
-from lib.pnl import recorded_holdings  # noqa: E402
+from lib.pnl import recorded_holdings, shared_holdings  # noqa: E402
 from lib.position_storage import PositionStorage  # noqa: E402
 from lib.trading import ConfigError, create_client  # noqa: E402
 from lib.wallet_manager import WalletManager  # noqa: E402
@@ -90,7 +90,11 @@ def _settle(position: dict, fills: dict[str, float]) -> tuple[dict, list[float],
 
 
 def assess(
-    position: dict, w3: Web3, deposit: str, fills: Optional[dict[str, float]] = None
+    position: dict,
+    w3: Web3,
+    deposit: str,
+    fills: Optional[dict[str, float]] = None,
+    positions: Optional[list[dict]] = None,
 ) -> Claim:
     """Resolution state and payout for one deposit-wallet position.
 
@@ -103,6 +107,10 @@ def assess(
     `sale_fills`). Gone tokens that a delayed sale or an unconfirmed merge
     may have taken aren't counted as paid: the payout is then unknown, a
     lower bound with a note, and isn't recorded.
+
+    `positions` = the open positions sharing the wallet: its balance is
+    split between them first (lib.pnl.shared_holdings), so tokens another
+    position holds don't count as this one's.
     """
     rates = payout_rates(w3, position)
     if rates is None:
@@ -123,8 +131,10 @@ def assess(
         call = contract.functions.balanceOf(owner, int(token_id)).call
         return call(block_identifier=block) / 1e6
 
-    held = bal(position.get("token_id")), bal(position.get("unwanted_token_id"))
-    settled, uncertain, why = _settle(position, fills or {})
+    fills = fills or {}
+    settled, uncertain, why = _settle(position, fills)
+    peers = [_settle(p, fills)[0] for p in positions or []]
+    held = shared_holdings(settled, [settled, *peers], bal)
     recorded = recorded_holdings(settled)
     # Still in the wallet: ours to redeem. Recorded but gone (per side):
     # auto-redeem paid it, e.g. the winning side, leaving the worthless one.
@@ -180,13 +190,17 @@ def _open_deposit_positions(storage: PositionStorage) -> tuple[list[dict], int]:
 
 
 def _claims(
-    positions: list[dict], manager: WalletManager, fills: Optional[dict[str, float]] = None
+    positions: list[dict],
+    manager: WalletManager,
+    fills: Optional[dict[str, float]] = None,
+    everyone: Optional[list[dict]] = None,
 ) -> list[Claim]:
+    """`everyone` = all open deposit-wallet positions (they share its balance)."""
     w3 = manager.web3()
     out = []
     for p in positions:
         try:
-            out.append(assess(p, w3, manager.deposit_wallet, fills))
+            out.append(assess(p, w3, manager.deposit_wallet, fills, everyone or positions))
         except Exception as e:
             print(f"[{p['position_id'][:8]}] read failed: {e}", file=sys.stderr)
     return out
@@ -234,6 +248,7 @@ async def cmd(args) -> int:
         return 1
 
     positions, legacy = _open_deposit_positions(storage)
+    everyone = positions
     if args.command == "claim":
         positions = [p for p in positions if p["position_id"].startswith(args.position_id)]
         if len(positions) != 1:
@@ -246,14 +261,14 @@ async def cmd(args) -> int:
 
     client = None
     fills: dict[str, float] = {}
-    if any(_delayed_orders(p) for p in positions):
+    if any(_delayed_orders(p) for p in everyone):
         try:
             client = create_client()
-            fills = sale_fills(client, positions)
+            fills = sale_fills(client, everyone)
         except Exception:
             pass  # payouts that depend on the sale show as unknown
     try:
-        claims = [c for c in _claims(positions, manager, fills) if c.resolved]
+        claims = [c for c in _claims(positions, manager, fills, everyone) if c.resolved]
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
