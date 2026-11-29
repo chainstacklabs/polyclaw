@@ -131,13 +131,15 @@ def extract_json_from_response(text: str) -> dict | None:
     text = text.strip()
 
     # The inside of each markdown fence (```json, ```JSON, ```text or plain
-    # ```), in order, then the whole reply; the first that parses wins.
+    # ```), in order, then the whole reply; the first JSON object wins.
     candidates = re.findall(r"```[A-Za-z]*\s*(.*?)```", text, re.DOTALL) + [text]
     for body in candidates:
         try:
-            return json.loads(body.strip())
+            parsed = json.loads(body.strip())
         except json.JSONDecodeError:
-            pass
+            continue
+        if isinstance(parsed, dict):
+            return parsed
 
     # Try to find a JSON object inside them
     for body in candidates:
