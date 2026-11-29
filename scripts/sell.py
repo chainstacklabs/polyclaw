@@ -370,6 +370,24 @@ def _print_plan(plan: SellPlan) -> None:
         print(f"Keeps:    {other_left:g} {other} (redeem it if {other} wins)")
 
 
+def _refuse_unconfirmed_floor(plan, args, noun: str) -> int:
+    """--yes on a plan that places a sell order needs the floor the user confirmed."""
+    confirm = confirm_command(plan, args)
+    msg = (
+        f"--yes {noun} places a sell order: pass --min-price with the floor you confirmed "
+        "(run without --yes to see it)."
+    )
+    if args.json:
+        print(json.dumps(
+            {"executed": False, "error": msg, "plan": asdict(plan), "confirm_command": confirm},
+            indent=2,
+        ))
+    else:
+        print(f"Refused: {msg}", file=sys.stderr)
+        print(f"Current floor: run  {confirm}", file=sys.stderr)
+    return EXIT_REFUSED
+
+
 def cmd_sell(args) -> int:
     storage = PositionStorage()
     manager = WalletManager()
@@ -418,6 +436,11 @@ def cmd_sell(args) -> int:
             print("\nPREVIEW ONLY - nothing was sold. To execute at this floor, run:")
             print(f"  {confirm}")
         return EXIT_OK
+
+    if plan.sell_shares and args.min_price is None:
+        # The preview's promise: never sell below the floor the user saw.
+        # Without --min-price the floor would come from the book right now.
+        return _refuse_unconfirmed_floor(plan, args, "on a sell")
 
     try:
         client = create_client()

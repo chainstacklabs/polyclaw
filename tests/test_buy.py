@@ -355,7 +355,7 @@ def test_exit_4_when_the_split_is_unconfirmed(cli, capsys):
 
 def test_exit_1_when_the_relayer_reports_the_split_failed(cli, capsys):
     cli.split_position.return_value.wait.side_effect = TransactionFailedError("reverted")
-    assert _run(_args(yes=True)) == 1
+    assert _run(_args(yes=True, min_price=0.63)) == 1
     assert "nothing was bought" in capsys.readouterr().err
 
 
@@ -364,3 +364,17 @@ def test_corrupt_positions_file_refuses_before_the_split(cli, tmp_path, capsys):
     assert _run(_args(yes=True)) == 1
     assert "not valid JSON" in capsys.readouterr().err
     cli.split_position.assert_not_called()
+
+
+def test_yes_without_min_price_refuses_before_spending(cli, capsys):
+    """--yes on a buy that sells the other side needs the confirmed floor."""
+    assert _run(_args(yes=True)) == 1
+    cli.split_position.assert_not_called()
+    err = capsys.readouterr().err
+    assert "--min-price" in err and "--yes --min-price" in err
+
+
+def test_skip_sell_needs_no_min_price(cli):
+    """No sell order is placed, so there's no floor to confirm."""
+    _run(_args(yes=True, skip_sell=True))
+    cli.split_position.assert_called_once()

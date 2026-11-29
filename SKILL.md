@@ -16,7 +16,7 @@ These rules apply to every command that takes `--yes` (`buy`, `sell`, `wallet de
 
 1. Run the command **without** `--yes` first. It prints a preview and spends nothing.
 2. Show the user the preview: market, side (and the outcome it stands for), amount, estimated cost after fees, and the price floor.
-3. Only after the user explicitly confirms that exact trade, run the confirm command the preview prints for `buy` and `sell`. It adds `--yes --min-price <floor>`, so the trade is refused if the price has moved below the floor the user saw.
+3. Only after the user explicitly confirms that exact trade, run the confirm command the preview prints for `buy` and `sell`. It adds `--yes --min-price <floor>`, so the trade is refused if the price has moved below the floor the user saw. `--yes` without `--min-price` is refused (exit 1, nothing spent) whenever the command would place a sell order; merges and `--skip-sell` buys don't need it.
 4. Never raise `POLYCLAW_MAX_TRADE_USD` and never split a trade to get around the limit. If the user wants more, tell them to change the setting themselves.
 5. Exit codes of `buy` and `sell`:
    - `1`: refused or failed before anything was spent. Safe to fix and preview again.
@@ -68,7 +68,7 @@ uv run python scripts/polyclaw.py buy <market_id> YES 20
 uv run python scripts/polyclaw.py buy <market_id> YES 20 --yes --min-price 0.31
 #   --skip-sell       keep both sides
 #   --slippage 10     lowest accepted sell price, in % below the current price (1–50)
-#   --min-price 0.31  refuse if the sell floor is now below this (the confirmed floor)
+#   --min-price 0.31  the confirmed floor: required with --yes (refused if the floor is now lower)
 #   --json            JSON output (the preview includes confirm_command)
 
 # Sell: preview, then run the confirm command it prints after the user confirms
@@ -76,7 +76,7 @@ uv run python scripts/polyclaw.py sell <position_id>          # full exit (id pr
 uv run python scripts/polyclaw.py sell <position_id> --yes --min-price 0.47
 #   --shares 10       sell only part
 #   --slippage 5      lowest accepted price, in % below the current book price (1–50)
-#   --min-price 0.47  refuse if the floor is now below this (the confirmed floor)
+#   --min-price 0.47  the confirmed floor: required with --yes when it sells (refused if lower now)
 #   --json            JSON output
 
 # Positions and redemption

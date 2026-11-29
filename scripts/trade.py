@@ -337,6 +337,24 @@ def _print_plan(plan: BuyPlan) -> None:
         print(f"Step 2:   skipped (--skip-sell): you keep {plan.amount:g} {other}")
 
 
+def _refuse_unconfirmed_floor(plan, args, noun: str) -> int:
+    """--yes on a plan that places a sell order needs the floor the user confirmed."""
+    confirm = confirm_command(plan, args)
+    msg = (
+        f"--yes {noun} places a sell order: pass --min-price with the floor you confirmed "
+        "(run without --yes to see it)."
+    )
+    if args.json:
+        print(json.dumps(
+            {"executed": False, "error": msg, "plan": asdict(plan), "confirm_command": confirm},
+            indent=2,
+        ))
+    else:
+        print(f"Refused: {msg}", file=sys.stderr)
+        print(f"Current floor: run  {confirm}", file=sys.stderr)
+    return EXIT_REFUSED
+
+
 async def cmd_buy(args) -> int:
     storage = PositionStorage()
     try:
@@ -374,6 +392,11 @@ async def cmd_buy(args) -> int:
             print("\nPREVIEW ONLY - nothing was spent. To execute at this floor, run:")
             print(f"  {confirm}")
         return EXIT_OK
+
+    if plan.sell_unwanted and args.min_price is None:
+        # The preview's promise: never sell below the floor the user saw.
+        # Without --min-price the floor would come from the book right now.
+        return _refuse_unconfirmed_floor(plan, args, "on a buy that sells the other side")
 
     try:
         client = create_client()

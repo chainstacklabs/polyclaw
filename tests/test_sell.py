@@ -414,7 +414,7 @@ def test_cmd_sell_reads_only_its_share_and_exits_4_on_pending(tmp_path, monkeypa
     monkeypatch.setattr(sell, "builder_taker_rate", lambda: 0.0)
     monkeypatch.setattr(sell, "create_client", lambda: client)
     monkeypatch.setattr(sell, "order_fill", lambda c, r: Fill(0.0, 0.0, pending=True))
-    args = Namespace(position_id="ffff", shares=None, slippage=5.0, min_price=None,
+    args = Namespace(position_id="ffff", shares=None, slippage=5.0, min_price=0.01,
                      yes=True, json=False)
     assert sell.cmd_sell(args) == 4
     # ffff's share: 10 of the wallet's 20 YES and none of abcd's 10 NO
@@ -454,9 +454,56 @@ def test_cmd_sell_pending_sale_that_cant_be_recorded_still_exits_4(tmp_path, mon
     monkeypatch.setattr(sell, "builder_taker_rate", lambda: 0.0)
     monkeypatch.setattr(sell, "create_client", lambda: _client(sold=0.0))
     monkeypatch.setattr(sell, "order_fill", lambda c, r: Fill(0.0, 0.0, pending=True))
-    args = Namespace(position_id="abcd", shares=None, slippage=5.0, min_price=None,
+    args = Namespace(position_id="abcd", shares=None, slippage=5.0, min_price=0.01,
                      yes=True, json=False)
     assert sell.cmd_sell(args) == 4
     out = capsys.readouterr()
     assert "0xorder" in out.out and "Don't retry" in out.out
     assert "disk full" in out.err and '"order_id": "0xorder"' in out.err
+
+
+def _cmd_sell_env(tmp_path, monkeypatch, balances):
+    import sell
+
+    storage = _storage(tmp_path)
+
+    class _Manager:
+        deposit_wallet = "0xdeposit"
+
+        def token_balance(self, owner, token, protocol):
+            return balances[token]
+
+    class _Gamma:
+        async def get_market(self, market_id):
+            return _market()
+
+    client = _client(sold=10.0)
+    monkeypatch.setattr(sell, "PositionStorage", lambda: storage)
+    monkeypatch.setattr(sell, "WalletManager", _Manager)
+    monkeypatch.setattr(sell, "GammaClient", _Gamma)
+    monkeypatch.setattr(sell, "sdk_estimator", lambda: _estimate(0.5))
+    monkeypatch.setattr(sell, "builder_taker_rate", lambda: 0.0)
+    monkeypatch.setattr(sell, "create_client", lambda: client)
+    return sell, client
+
+
+def test_cmd_sell_yes_without_min_price_refuses_a_sell_order(tmp_path, monkeypatch, capsys):
+    import json
+    from argparse import Namespace
+
+    sell, client = _cmd_sell_env(tmp_path, monkeypatch, {"111": 10.0, "222": 0.0})
+    args = Namespace(position_id="abcd", shares=None, slippage=5.0, min_price=None, yes=True, json=True)
+    assert sell.cmd_sell(args) == 1
+    client.place_market_order.assert_not_called()
+    out = json.loads(capsys.readouterr().out)
+    assert out["executed"] is False and "--min-price" in out["confirm_command"]
+
+
+def test_cmd_sell_merge_only_needs_no_min_price(tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    sell, client = _cmd_sell_env(tmp_path, monkeypatch, {"111": 10.0, "222": 10.0})
+    args = Namespace(position_id="abcd", shares=None, slippage=5.0, min_price=None, yes=True, json=False)
+    sell.cmd_sell(args)
+    client.merge_positions.assert_called_once()
+    client.place_market_order.assert_not_called()

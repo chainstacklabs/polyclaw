@@ -86,7 +86,7 @@ Send pUSD to the deposit wallet address. pUSD on the signing wallet isn't buying
 | Positions | P&L from what each position cost, what the wallet holds now, and pUSD already back |
 | Redeem | Claim pUSD from resolved markets, gasless; records payouts Polymarket already auto-redeemed |
 | Hedges | LLM scan for pairs where one market logically implies another, with coverage tiers |
-| Safety | Preview by default, the confirmed price floor enforced (`--min-price`), a spend limit per buy, Polymarket's minimum order sizes checked before spending |
+| Safety | Preview by default, the confirmed price floor required and enforced (`--min-price` with `--yes`), a spend limit per buy, Polymarket's minimum order sizes checked before spending |
 
 ## Commands
 
