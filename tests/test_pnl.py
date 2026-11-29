@@ -108,7 +108,8 @@ class TestBalanceReader:
 
     def test_reads_both_sides_from_the_deposit_wallet(self):
         manager = self._manager()
-        assert BalanceReader(manager)(_pos(protocol="v2")) == (10.0, 2.0)
+        # bought 10, sold 8 of the other side: 10 YES + 2 NO recorded
+        assert BalanceReader(manager)(_pos(protocol="v2", sold_shares=8.0)) == (10.0, 2.0)
         assert manager.token_balance.call_args.args == ("0xdeposit", "222", "v2")
 
     def test_legacy_positions_read_the_signing_wallet(self):
@@ -315,3 +316,82 @@ def test_assess_reads_both_balances_at_one_block():
     assess(_pos(condition_id="0x" + "ab" * 32), w3, "0x" + "11" * 20)
     assert len(reads) == 2
     assert all(kw == {"block_identifier": 123} for kw in reads)
+
+
+# ── shared balances: positions on the same token split the wallet ────────
+
+
+from lib.pnl import allocate_shared, shared_holdings  # noqa: E402
+
+
+class TestAllocateShared:
+    def test_enough_balance_gives_each_its_claim(self):
+        assert allocate_shared(20.0, [10.0, 10.0]) == [10.0, 10.0]
+
+    def test_extra_shares_stay_unassigned(self):
+        assert allocate_shared(30.0, [10.0, 10.0]) == [10.0, 10.0]
+
+    def test_short_balance_scales_everyone_down(self):
+        assert allocate_shared(10.0, [10.0, 30.0]) == [2.5, 7.5]
+
+    def test_no_claims(self):
+        assert allocate_shared(5.0, [0.0, 0.0]) == [0.0, 0.0]
+
+
+def _wallet(balances: dict):
+    return lambda token: balances.get(token, 0.0)
+
+
+def test_two_yes_buys_on_one_market_split_the_balance():
+    a = _pos(position_id="a")  # 10 YES, NO side sold
+    b = _pos(position_id="b")
+    assert shared_holdings(a, [a, b], _wallet({"111": 20.0})) == (10.0, 0.0)
+
+
+def test_yes_and_no_buys_dont_take_each_others_tokens():
+    # A bought YES (sold its NO); B bought NO (sold its YES). The wallet's
+    # 10 NO belong to B: A has no NO left to merge.
+    a = _pos(position_id="a")
+    b = _pos(position_id="b", position="NO", token_id="222", unwanted_token_id="111")
+    wallet = _wallet({"111": 10.0, "222": 10.0})
+    assert shared_holdings(a, [a, b], wallet) == (10.0, 0.0)
+    assert shared_holdings(b, [a, b], wallet) == (10.0, 0.0)
+
+
+def test_single_position_is_capped_at_its_recorded_shares():
+    a = _pos(position_id="a", sold_shares=8.0)  # 10 YES + 2 NO recorded
+    assert shared_holdings(a, [a], _wallet({"111": 15.0, "222": 5.0})) == (10.0, 2.0)
+
+
+def test_closed_positions_dont_claim():
+    a = _pos(position_id="a")
+    old = _pos(position_id="old", status="closed")
+    assert shared_holdings(a, [a, old], _wallet({"111": 10.0})) == (10.0, 0.0)
+
+
+def test_closed_position_holds_nothing_of_the_wallet():
+    old = _pos(position_id="old", status="closed",
+               exits=[{"sold_shares": 10.0, "merged_shares": 0.0, "proceeds": 4.0}])
+    a = _pos(position_id="a")
+    assert shared_holdings(old, [a], _wallet({"111": 10.0})) == (0.0, 0.0)
+
+
+def test_balance_reader_splits_between_open_positions():
+    manager = create_autospec(WalletManager, instance=True)
+    manager.is_configured, manager.rpc_url = True, "https://rpc"
+    manager.deposit_wallet = "0xdeposit"
+    manager.token_balance.side_effect = lambda owner, token, protocol: {"111": 20.0}.get(token, 0.0)
+    a, b = _pos(position_id="a"), _pos(position_id="b")
+    reader = BalanceReader(manager, positions=[a, b])
+    assert reader(a) == (10.0, 0.0)
+    assert reader(b) == (10.0, 0.0)
+    assert manager.token_balance.call_count == 1  # one read per token, cached
+
+
+def test_pending_sale_gone_tokens_are_not_auto_redeem_payout():
+    # The buy's NO sale was delayed and never recorded (sold_shares 0). NO won;
+    # the wallet has no NO: they were sold, not paid out by auto-redeem.
+    pos = _pos(sold_shares=0.0, sell_proceeds=None, pending="sale",
+               condition_id="0x" + "ab" * 32)
+    claim = assess(pos, _w3(_ctf(1, [0, 1], balance={111: 10_000_000})), "0x" + "11" * 20)
+    assert claim.payout == 0.0

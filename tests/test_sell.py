@@ -267,3 +267,152 @@ class TestBalances:
         balance = WalletManager().token_balance(owner, "111", protocol)
         assert balance == 7.5
         assert w3.eth.contract.call_args.kwargs["address"].lower() == ledger.lower()
+
+
+# ── confirmed floor and fees in the plan ─────────────────────────────────
+
+
+class TestConfirmedFloor:
+    def test_refuses_when_the_floor_dropped(self):
+        with pytest.raises(ValueError, match="price moved.*0.42.*0.47"):
+            plan_sell(_position(), _market(), 10, 0, _estimate(0.45), min_price=0.47)
+
+    def test_same_floor_goes_ahead(self):
+        assert plan_sell(_position(), _market(), 10, 0, _estimate(0.5), min_price=0.47).sell_floor == 0.47
+
+    def test_merge_only_ignores_it(self):
+        plan = plan_sell(_position(), _market(), 6, 3, _estimate(), min_price=0.99)
+        assert plan.sell_shares == 0
+
+
+def test_estimate_subtracts_taker_and_builder_fees():
+    market = _market(fee_schedule={"exponent": 1, "rate": 0.05})
+    plan = plan_sell(_position(), market, 10, 3, _estimate(0.5), builder_rate=0.01)
+    gross = 7 * 0.47
+    assert plan.est_proceeds == round(3 + gross - 7 * 0.05 * 0.47 * 0.53 - gross * 0.01, 4)
+
+
+def test_confirm_command_pins_the_floor():
+    from argparse import Namespace
+
+    from sell import confirm_command
+
+    plan = plan_sell(_position(), _market(), 10, 0, _estimate(0.5), shares=6)
+    args = Namespace(shares=6.0, slippage=5.0)
+    assert confirm_command(plan, args) == (
+        "uv run python scripts/polyclaw.py sell abcd1234-0000 --yes --shares 6 --min-price 0.47"
+    )
+
+
+# ── shared balances: a sell takes only its own position's part ───────────
+
+
+def test_full_exit_sells_only_this_positions_share_of_the_wallet():
+    from lib.pnl import shared_holdings
+
+    a = _position(position_id="a", entry_amount=10, sold_shares=10)
+    b = _position(position_id="b", entry_amount=10, sold_shares=10)
+    held, other = shared_holdings(a, [a, b], lambda t: {"111": 20.0}.get(t, 0.0))
+    plan = plan_sell(a, _market(), held, other, _estimate(0.5))
+    assert (plan.sell_shares, plan.merge_shares) == (10, 0)  # not the wallet's 20
+
+
+def test_yes_exit_doesnt_merge_another_positions_no():
+    from lib.pnl import shared_holdings
+
+    a = _position(position_id="a", entry_amount=10, sold_shares=10)
+    b = _position(position_id="b", position="NO", token_id="222", unwanted_token_id="111",
+                  entry_amount=10, sold_shares=10)
+    held, other = shared_holdings(a, [a, b], lambda t: 10.0)
+    plan = plan_sell(a, _market(), held, other, _estimate(0.5))
+    assert plan.merge_shares == 0
+
+
+# ── execution: emptying --shares sell, delayed orders, unconfirmed merge ─
+
+
+def test_shares_sell_that_empties_the_position_closes_it(tmp_path):
+    storage = _storage(tmp_path)
+    plan = plan_sell(_position(), _market(), 10, 0, _estimate(0.5), shares=10)
+    execute_sell(_client(sold=10.0, proceeds=5.0), plan, storage)
+    assert storage.load_all()[0]["status"] == "closed"
+
+
+def test_delayed_sale_still_unknown_is_recorded_as_pending(tmp_path, monkeypatch):
+    import sell
+    from lib.trading import Fill
+
+    monkeypatch.setattr(sell, "order_fill", lambda c, r: Fill(0.0, 0.0, pending=True))
+    storage = _storage(tmp_path)
+    plan = plan_sell(_position(), _market(), 10, 0, _estimate(0.5))
+    result = execute_sell(_client(sold=0.0), plan, storage)
+    assert result.sale_pending
+    saved = storage.load_all()[0]
+    assert saved["status"] == "open"
+    assert saved["exits"][0]["pending"] is True
+    assert saved["exits"][0]["order_id"] == "0xorder"
+
+
+def test_unconfirmed_merge_stops_before_selling(tmp_path):
+    from polymarket.errors import TimeoutError as SDKTimeoutError
+
+    storage = _storage(tmp_path)
+    client = _client()
+    client.merge_positions.return_value.transaction_id = "relayer-9"
+    client.merge_positions.return_value.wait.side_effect = SDKTimeoutError("timed out")
+    plan = plan_sell(_position(), _market(), 10, 3, _estimate(0.5))
+    result = execute_sell(client, plan, storage)
+    assert result.merge_relayer_id == "relayer-9"
+    client.place_market_order.assert_not_called()
+    assert storage.load_all()[0]["exits"] == []
+
+
+def test_failed_merge_raises_nothing_changed(tmp_path):
+    from polymarket.errors import TransactionFailedError
+
+    client = _client()
+    client.merge_positions.return_value.wait.side_effect = TransactionFailedError("reverted")
+    plan = plan_sell(_position(), _market(), 10, 3, _estimate(0.5))
+    with pytest.raises(TransactionFailedError):
+        execute_sell(client, plan, _storage(tmp_path))
+
+
+def test_cmd_sell_reads_only_its_share_and_exits_4_on_pending(tmp_path, monkeypatch, capsys):
+    from argparse import Namespace
+
+    import sell
+    from lib.trading import Fill
+
+    storage = _storage(tmp_path)  # abcd1234: 10 YES + 10 NO recorded (no sale)
+    storage.add(PositionEntry(
+        position_id="ffff0000", market_id="559651", question="q", position="YES",
+        token_id="111", entry_time="t", entry_amount=10, entry_price=0.3, split_tx="0xs",
+        condition_id="0xcond", holder="deposit", unwanted_token_id="222", sold_shares=10,
+    ))
+
+    class _Manager:
+        deposit_wallet = "0xdeposit"
+
+        def token_balance(self, owner, token, protocol):
+            return {"111": 20.0, "222": 10.0}[token]
+
+    class _Gamma:
+        async def get_market(self, market_id):
+            return _market()
+
+    client = _client(sold=0.0)
+    monkeypatch.setattr(sell, "PositionStorage", lambda: storage)
+    monkeypatch.setattr(sell, "WalletManager", _Manager)
+    monkeypatch.setattr(sell, "GammaClient", _Gamma)
+    monkeypatch.setattr(sell, "sdk_estimator", lambda: _estimate(0.5))
+    monkeypatch.setattr(sell, "builder_taker_rate", lambda: 0.0)
+    monkeypatch.setattr(sell, "create_client", lambda: client)
+    monkeypatch.setattr(sell, "order_fill", lambda c, r: Fill(0.0, 0.0, pending=True))
+    args = Namespace(position_id="ffff", shares=None, slippage=5.0, min_price=None,
+                     yes=True, json=False)
+    assert sell.cmd_sell(args) == 4
+    # ffff's share: 10 of the wallet's 20 YES and none of abcd's 10 NO
+    sold = client.place_market_order.call_args.kwargs
+    assert sold["shares"] == 10
+    client.merge_positions.assert_not_called()
+    assert "Don't retry" in capsys.readouterr().out

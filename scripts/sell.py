@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """Sell (exit) a position held in the deposit wallet.
 
-  sell <position_id>              Preview a full exit (id prefix is enough)
-  sell <position_id> --yes        Execute it
-  sell <position_id> --shares 10  Sell only part of it
+  sell <position_id>                              Preview a full exit (id prefix is enough)
+  sell <position_id> --yes --min-price <floor>    Execute it at the previewed floor
+  sell <position_id> --shares 10                  Sell only part of it
 
 A full exit first merges any YES + NO pairs the position still holds (each
 pair is worth exactly 1 pUSD, no slippage), then sells the rest of your side
 on the order book with a FAK order and a price floor. Without ``--yes`` it
-only prints a preview. Selling is allowed in close-only regions.
+only prints a preview and the exact command to confirm it. Holdings are the
+position's share of the wallet balance (lib.pnl.shared_holdings). Selling is
+allowed in close-only regions.
 
 Exit codes: 0 = done (or preview), 1 = refused / failed before anything
-changed, 3 = partly done (partial fill, or merge done but the sell failed).
+changed, 3 = partly done (partial fill, or merge done but the sell failed),
+4 = outcome unknown (merge not confirmed, or the sale was delayed and its
+fill isn't known yet): don't retry, check `positions` later.
 """
 
 import argparse
@@ -29,27 +33,35 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 
+from polymarket.errors import TransactionFailedError  # noqa: E402
+
 from lib.gamma_client import SUPPORTED_VERSIONS, GammaClient, Market  # noqa: E402
+from lib.pnl import shared_holdings  # noqa: E402
 from lib.position_storage import PositionStorage  # noqa: E402
 from lib.trading import (  # noqa: E402
     DEFAULT_MIN_ORDER_SHARES,
+    DUST_SHARES,
     ConfigError,
     InsufficientLiquidity,
     PriceEstimator,
     builder_code,
+    builder_taker_rate,
+    cli_number,
     compute_sell_floor,
     create_client,
+    format_price,
     net_sale_proceeds,
+    order_fill,
     sdk_estimator,
+    taker_fee,
 )
 from lib.wallet_manager import WalletManager  # noqa: E402
 
 EXIT_OK = 0
 EXIT_REFUSED = 1
 EXIT_PARTIAL = 3
+EXIT_UNCONFIRMED = 4
 
-# Balances below this are treated as empty (rounding dust).
-DUST_SHARES = 0.01
 DEFAULT_SLIPPAGE_PCT = 5.0
 
 
@@ -68,9 +80,11 @@ class SellPlan:
     sell_shares: float
     est_price: float  # worst book level needed to fill sell_shares now
     sell_floor: float  # lowest price the order accepts
-    est_proceeds: float  # worst case: merge_shares + sell_shares * sell_floor
+    # worst case, after fees: merge_shares + sell_shares * sell_floor - fees
+    est_proceeds: float
     full_exit: bool
     fee_schedule: Optional[dict] = None  # Gamma feeSchedule; None = no taker fee
+    builder_fee_rate: float = 0.0  # POLY_BUILDER_CODE's taker fee, fraction of notional
 
 
 @dataclass
@@ -80,6 +94,13 @@ class SellResult:
     sell_order_id: Optional[str] = None
     sold_shares: float = 0.0
     proceeds: float = 0.0  # pUSD received from the sell
+    # proceeds = sold shares x the floor (a lower bound): a delayed order
+    # reported its matched size but not its fill prices
+    proceeds_estimated: bool = False
+    # The exchange delayed the order and its fill wasn't known in time
+    sale_pending: bool = False
+    # Relayer id of a merge that was accepted but not confirmed
+    merge_relayer_id: Optional[str] = None
     error: Optional[str] = None
 
 
@@ -97,8 +118,15 @@ def plan_sell(
     *,
     shares: Optional[float] = None,
     slippage_pct: float = DEFAULT_SLIPPAGE_PCT,
+    min_price: Optional[float] = None,
+    builder_rate: float = 0.0,
 ) -> SellPlan:
-    """Validate a sell and work out what it will do. Raises ValueError if refused."""
+    """Validate a sell and work out what it will do. Raises ValueError if refused.
+
+    `held_shares` / `held_other` = the position's share of the wallet balance.
+    `min_price` = the floor the user confirmed: refuse if the book has moved
+    so far that the new floor would sit below it.
+    """
     pid = position["position_id"]
     if position.get("status") != "open":
         raise ValueError(f"Position {pid[:8]} is {position.get('status')}, not open")
@@ -158,7 +186,17 @@ def plan_sell(
                 "Try a smaller --shares."
             ) from e
         sell_floor = compute_sell_floor(est_price, slippage_pct)
+        if min_price is not None:
+            if sell_floor < min_price - 1e-9:
+                raise ValueError(
+                    f"The price moved: the floor would now be {format_price(sell_floor)}, "
+                    f"below the {format_price(min_price)} you confirmed (--min-price). "
+                    "Nothing was sold; preview again."
+                )
+            sell_floor = max(sell_floor, min_price)
 
+    gross = sell_shares * sell_floor
+    fees = taker_fee(sell_shares, sell_floor, market.fee_schedule) + gross * builder_rate
     return SellPlan(
         position_id=pid,
         market_id=market.id,
@@ -173,9 +211,10 @@ def plan_sell(
         sell_shares=sell_shares,
         est_price=est_price,
         sell_floor=sell_floor,
-        est_proceeds=round(merge_shares + sell_shares * sell_floor, 4),
+        est_proceeds=round(merge_shares + gross - fees, 4),
         full_exit=full_exit,
         fee_schedule=market.fee_schedule,
+        builder_fee_rate=builder_rate,
     )
 
 
@@ -188,7 +227,16 @@ def execute_sell(client, plan: SellPlan, storage: PositionStorage) -> SellResult
             condition_id=plan.condition_id,
             amount=int(round(plan.merge_shares * 1e6)),  # base units
         )
-        result.merge_tx = handle.wait().transaction_hash
+        try:
+            result.merge_tx = handle.wait().transaction_hash
+        except TransactionFailedError:
+            raise  # the relayer reports it failed: nothing changed
+        except Exception as e:
+            # Accepted but not confirmed (e.g. the SDK's poll timed out): it
+            # may still land. Don't sell until the wallet's balance is known.
+            result.merge_relayer_id = getattr(handle, "transaction_id", None) or "?"
+            result.error = f"Merge not confirmed: {e}"
+            return result
 
     if plan.sell_shares > 0:
         try:
@@ -202,11 +250,18 @@ def execute_sell(client, plan: SellPlan, storage: PositionStorage) -> SellResult
             )
             if getattr(resp, "ok", False):
                 result.sell_order_id = resp.order_id
-                result.sold_shares = float(resp.making_amount)
+                fill = order_fill(client, resp)
+                result.sold_shares = fill.shares
+                result.sale_pending = fill.pending
+                result.proceeds_estimated = fill.estimated
                 result.proceeds = net_sale_proceeds(
-                    result.sold_shares, float(resp.taking_amount), plan.fee_schedule
+                    fill.shares, fill.gross, plan.fee_schedule, plan.builder_fee_rate
                 )
-                if result.sold_shares < plan.sell_shares - DUST_SHARES:
+                if fill.pending:
+                    result.error = (
+                        "The exchange delayed the order and its fill wasn't known in time"
+                    )
+                elif result.sold_shares < plan.sell_shares - DUST_SHARES:
                     result.error = (
                         f"Partial fill: sold {result.sold_shares:g} of {plan.sell_shares:g}"
                     )
@@ -217,23 +272,30 @@ def execute_sell(client, plan: SellPlan, storage: PositionStorage) -> SellResult
                 raise  # nothing changed yet
             result.error = str(e)  # merge already happened; report, don't raise
 
-    if result.merge_tx is None and result.sold_shares == 0:
+    if result.merge_tx is None and result.sold_shares == 0 and not result.sale_pending:
         return result  # nothing happened (e.g. order rejected); nothing to record
     remaining = plan.held_shares - plan.merge_shares - result.sold_shares
     # Keep the position open while either side still has shares, so `redeem`
-    # still sees what's left.
+    # still sees what's left. A --shares sell that empties it closes it too.
     other_left = plan.held_other - plan.merge_shares
+    record = {
+        "time": datetime.now(timezone.utc).isoformat(),
+        "merged_shares": plan.merge_shares,
+        "merge_tx": result.merge_tx,
+        "sold_shares": result.sold_shares,
+        "proceeds": result.proceeds,
+        "order_id": result.sell_order_id,
+    }
+    if result.sale_pending:
+        record["pending"] = True  # fill unknown: sold_shares/proceeds are 0, not final
     storage.record_exit(
         plan.position_id,
-        {
-            "time": datetime.now(timezone.utc).isoformat(),
-            "merged_shares": plan.merge_shares,
-            "merge_tx": result.merge_tx,
-            "sold_shares": result.sold_shares,
-            "proceeds": result.proceeds,
-            "order_id": result.sell_order_id,
-        },
-        close=plan.full_exit and remaining < DUST_SHARES and other_left < DUST_SHARES,
+        record,
+        close=(
+            not result.sale_pending
+            and remaining < DUST_SHARES
+            and other_left < DUST_SHARES
+        ),
     )
     return result
 
@@ -243,6 +305,18 @@ def _find_position(storage: PositionStorage, prefix: str) -> dict:
     if len(matches) != 1:
         raise ValueError(f"Expected one position matching {prefix!r}, found {len(matches)}")
     return matches[0]
+
+
+def confirm_command(plan: SellPlan, args) -> str:
+    """The exact command that executes this preview at its floor."""
+    cmd = f"uv run python scripts/polyclaw.py sell {plan.position_id} --yes"
+    if args.shares is not None:
+        cmd += f" --shares {cli_number(args.shares)}"
+    if args.slippage != DEFAULT_SLIPPAGE_PCT:
+        cmd += f" --slippage {cli_number(args.slippage)}"
+    if plan.sell_shares:
+        cmd += f" --min-price {cli_number(plan.sell_floor)}"
+    return cmd
 
 
 def _print_plan(plan: SellPlan) -> None:
@@ -257,10 +331,11 @@ def _print_plan(plan: SellPlan) -> None:
         step += 1
     if plan.sell_shares:
         print(
-            f"Step {step}:   sell {plan.sell_shares:g} {plan.side} at >= {plan.sell_floor:.2f} "
-            f"(book now fills at ~{plan.est_price:.3f})"
+            f"Step {step}:   sell {plan.sell_shares:g} {plan.side} at >= "
+            f"{format_price(plan.sell_floor)} (book now fills at ~{plan.est_price:.3f})"
         )
-    print(f"Estimate: >= ${plan.est_proceeds:.2f} pUSD back")
+    fees = " after fees" if plan.sell_shares and (plan.fee_schedule or plan.builder_fee_rate) else ""
+    print(f"Estimate: >= ${plan.est_proceeds:.2f} pUSD back{fees}")
     left = plan.held_shares - plan.merge_shares - plan.sell_shares
     if left >= DUST_SHARES:
         print(f"Keeps:    {left:g} {plan.side}")
@@ -278,10 +353,12 @@ def cmd_sell(args) -> int:
             raise ValueError("No deposit wallet. Run `polyclaw wallet setup` first.")
         market = asyncio.run(GammaClient().get_market(position["market_id"]))
         protocol = position.get("protocol", "v1")
-        held = manager.token_balance(manager.deposit_wallet, position["token_id"], protocol)
-        other_id = position.get("unwanted_token_id")
-        held_other = (
-            manager.token_balance(manager.deposit_wallet, other_id, protocol) if other_id else 0.0
+        # Other open positions on the same tokens share the wallet balance:
+        # sell and merge only this position's part of it.
+        held, held_other = shared_holdings(
+            position,
+            storage.get_open(),
+            lambda token: manager.token_balance(manager.deposit_wallet, token, protocol),
         )
         plan = plan_sell(
             position,
@@ -291,6 +368,8 @@ def cmd_sell(args) -> int:
             sdk_estimator(),
             shares=args.shares,
             slippage_pct=args.slippage,
+            min_price=args.min_price,
+            builder_rate=builder_taker_rate(),
         )
     except (ValueError, ConfigError) as e:
         print(f"Refused: {e}", file=sys.stderr)
@@ -300,11 +379,18 @@ def cmd_sell(args) -> int:
         return EXIT_REFUSED
 
     if not args.yes:
+        confirm = confirm_command(plan, args)
         if args.json:
-            print(json.dumps({"executed": False, "plan": asdict(plan)}, indent=2))
+            print(
+                json.dumps(
+                    {"executed": False, "plan": asdict(plan), "confirm_command": confirm},
+                    indent=2,
+                )
+            )
         else:
             _print_plan(plan)
-            print("\nPREVIEW ONLY - nothing was sold. Re-run with --yes to execute.")
+            print("\nPREVIEW ONLY - nothing was sold. To execute at this floor, run:")
+            print(f"  {confirm}")
         return EXIT_OK
 
     try:
@@ -318,7 +404,8 @@ def cmd_sell(args) -> int:
         print("Run the preview again to see what the deposit wallet holds now.", file=sys.stderr)
         return EXIT_REFUSED
 
-    if result.error and result.merge_tx is None and result.sold_shares == 0:
+    unconfirmed = result.sale_pending or result.merge_relayer_id is not None
+    if result.error and result.merge_tx is None and result.sold_shares == 0 and not unconfirmed:
         print(f"Refused by the exchange, nothing was sold: {result.error}", file=sys.stderr)
         return EXIT_REFUSED
 
@@ -333,9 +420,20 @@ def cmd_sell(args) -> int:
                 f"Sell order: {result.sell_order_id or '-'} sold {result.sold_shares:g} "
                 f"for ${result.proceeds:.2f}"
             )
-        if result.error:
+        if result.merge_relayer_id:
+            print(f"\nWARNING: {result.error} (relayer transaction {result.merge_relayer_id}).")
+            print("It may still land. Nothing was sold. Don't retry now: preview the sell")
+            print("again in a minute; it reads what the wallet holds.")
+        elif result.sale_pending:
+            print(f"\nWARNING: {result.error} (order {result.sell_order_id}).")
+            print("It may have filled. Don't retry: run `polyclaw positions` in a minute.")
+        elif result.error:
             print(f"\nWARNING: {result.error}")
             print("Unsold shares stay in the deposit wallet; run `polyclaw sell` to retry.")
+        if result.proceeds_estimated:
+            print("Proceeds are a lower bound (sold shares x the floor).")
+    if unconfirmed:
+        return EXIT_UNCONFIRMED
     return EXIT_PARTIAL if result.error else EXIT_OK
 
 
@@ -350,6 +448,11 @@ def main() -> int:
         type=float,
         default=DEFAULT_SLIPPAGE_PCT,
         help="Max %% below the current book price (1-50, default 5)",
+    )
+    parser.add_argument(
+        "--min-price",
+        type=float,
+        help="Floor you confirmed from the preview: refuse if the new floor is lower",
     )
     parser.add_argument("--yes", action="store_true", help="Execute (default: preview only)")
     parser.add_argument("--json", action="store_true", help="JSON output")

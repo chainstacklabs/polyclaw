@@ -22,6 +22,8 @@ returns a client acting for it. Its address is cached so read-only commands
 import json
 import math
 import os
+import time
+from dataclasses import dataclass
 from typing import Callable, Optional
 
 from eth_account import Account
@@ -29,6 +31,7 @@ from eth_account import Account
 from lib.position_storage import get_storage_dir
 
 WALLET_CACHE = get_storage_dir() / "wallet.json"
+CLOB_API_BASE = "https://clob.polymarket.com"
 
 # Guardrail: largest single trade the skill will execute without an explicit
 # higher limit in the environment.
@@ -39,6 +42,11 @@ DEFAULT_MIN_ORDER_SHARES = 5.0
 # Approvals per relayed transaction. The relayer rejected all 17 in one batch
 # (Cloudflare 400) and accepted batches of 4 (2026-11-23, SDK 0.20.0).
 APPROVAL_BATCH_SIZE = 4
+# Share amounts below this are rounding dust: the SDK floors order sizes to
+# 2 decimals, so up to 0.01 can stay unsold.
+DUST_SHARES = 0.01
+# How long to poll an order the exchange answered "delayed" for its fill.
+DELAYED_ORDER_WAIT_S = 15.0
 
 
 class ConfigError(Exception):
@@ -86,6 +94,26 @@ def builder_code() -> Optional[str]:
     return os.environ.get("POLY_BUILDER_CODE", "").strip() or None
 
 
+def builder_taker_rate() -> float:
+    """Taker fee rate of POLY_BUILDER_CODE's builder (fraction of notional); 0 without one.
+
+    The SDK charges it on top of Polymarket's taker fee, as notional x rate.
+    Read from the CLOB's public builder-fees endpoint (the one the SDK uses).
+    """
+    code = builder_code()
+    if not code:
+        return 0.0
+    import httpx
+    from polymarket.models import BuilderFeeRates
+
+    try:
+        resp = httpx.get(f"{CLOB_API_BASE}/fees/builder-fees/{code}", timeout=15)
+        resp.raise_for_status()
+        return float(BuilderFeeRates.parse_response(resp.json()).taker)
+    except Exception as e:
+        raise ConfigError(f"Could not read the builder fee for POLY_BUILDER_CODE: {e}") from e
+
+
 def create_client():
     """Authenticated SecureClient acting for the signer's deposit wallet.
 
@@ -109,6 +137,8 @@ def set_trading_approvals(client) -> int:
     ``setup_trading_approvals()`` relays every missing approval (17 on a new
     wallet) as one batch, which the relayer rejects (Cloudflare 400). Raises
     on the first failed batch; a re-run skips approvals already granted.
+    The approval state is indexed and lags the chain, so a re-run right after
+    a setup can resend approvals that just landed (harmless, gasless).
     Returns the number of approvals sent.
     """
     from polymarket.calls import erc20_approval_call, erc1155_set_approval_for_all_call
@@ -191,12 +221,71 @@ def taker_fee(shares: float, price: float, schedule: Optional[dict]) -> float:
     return shares * rate * price**exponent * (1 - price) ** exponent
 
 
-def net_sale_proceeds(shares: float, gross: float, schedule: Optional[dict]) -> float:
+def net_sale_proceeds(
+    shares: float, gross: float, schedule: Optional[dict], builder_rate: float = 0.0
+) -> float:
     """pUSD a SELL fill pays into the wallet. The order response's
-    taking_amount is before the taker fee."""
+    taking_amount is before the taker fee and any builder fee."""
     if shares <= 0:
         return 0.0
-    return round(gross - taker_fee(shares, gross / shares, schedule), 6)
+    fees = taker_fee(shares, gross / shares, schedule) + gross * builder_rate
+    return round(gross - fees, 6)
+
+
+def format_price(price: float) -> str:
+    """Price for display: 2 decimals, 3 under a cent (0.001-tick books)."""
+    return f"{price:.2f}" if price >= 0.01 or price == 0 else f"{price:.3f}"
+
+
+def cli_number(value: float) -> str:
+    """A number as typed on a command line: no exponent, no trailing zeros."""
+    return f"{value:.6f}".rstrip("0").rstrip(".")
+
+
+@dataclass
+class Fill:
+    """What a SELL order filled: shares and pUSD before fees."""
+
+    shares: float
+    gross: float
+    # The exchange answered "delayed" and the fill still wasn't known after
+    # DELAYED_ORDER_WAIT_S: shares and gross are unknown (0), not unfilled.
+    pending: bool = False
+    # gross is shares x the order's floor price: a lower bound, because the
+    # order reported its matched size but not its fill prices.
+    estimated: bool = False
+
+
+def order_fill(
+    client,
+    resp,
+    *,
+    wait_s: float = DELAYED_ORDER_WAIT_S,
+    poll_s: float = 1.0,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> Fill:
+    """Fill of an accepted SELL order.
+
+    A "delayed" order (the exchange holds marketable orders on some markets
+    for a few seconds) comes back with zero amounts. Poll `get_order` until
+    it leaves that state; if it never does, report the fill as pending.
+    """
+    shares, gross = float(resp.making_amount), float(resp.taking_amount)
+    if str(getattr(resp, "status", "")).lower() != "delayed" or shares > 0:
+        return Fill(shares, gross)
+    deadline = clock() + wait_s
+    while clock() < deadline:
+        sleep(poll_s)
+        try:
+            order = client.get_order(order_id=resp.order_id)
+        except Exception:
+            continue  # 404 until the order is visible, or a transient error
+        if str(order.status).lower() in ("delayed", "live"):
+            continue
+        matched = float(order.size_matched)
+        return Fill(matched, matched * float(order.price), estimated=matched > 0)
+    return Fill(0.0, 0.0, pending=True)
 
 
 def compute_sell_floor(price: float, slippage_pct: float = 10.0) -> float:

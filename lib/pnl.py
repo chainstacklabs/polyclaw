@@ -8,13 +8,15 @@
   P&L       = value + realized - cost
 
 Holdings come from the chain when a balance reader is available and from
-the recorded trades otherwise. Positions recorded before polyclaw 0.3.0
-lack the buy's sale proceeds; their cost uses the preview estimate and is
-flagged `cost_estimated`.
+the recorded trades otherwise. One wallet holds every position, so two
+positions on the same token share its balance: `shared_holdings` splits it,
+each position getting at most what it recorded. Positions recorded before
+polyclaw 0.3.0 lack the buy's sale proceeds; their cost uses the preview
+estimate and is flagged `cost_estimated`.
 """
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 
 @dataclass
@@ -45,6 +47,59 @@ def recorded_holdings(position: dict) -> tuple[float, float]:
     if position.get("status") == "lost" or position.get("redeem_payout") is not None:
         shares = other = 0.0  # paid out (or worthless); the payout is in `realized`
     return max(shares, 0.0), max(other, 0.0)
+
+
+def token_claim(position: dict, token_id: str) -> float:
+    """Shares of `token_id` the position recorded holding (either side)."""
+    mine, other = recorded_holdings(position)
+    claim = 0.0
+    if position.get("token_id") == token_id:
+        claim += mine
+    if position.get("unwanted_token_id") == token_id:
+        claim += other
+    return claim
+
+
+def allocate_shared(balance: float, claims: list[float]) -> list[float]:
+    """Split one token balance between the positions that hold it.
+
+    Each gets at most its recorded claim; if the wallet holds less (sold or
+    redeemed outside polyclaw), every claim is scaled down alike. Shares no
+    position recorded (bought elsewhere) stay unassigned. Same rule as
+    polymarket-alpha-bot's allocate_shared for tracked positions.
+    """
+    total = sum(claims)
+    if total <= 0:
+        return [0.0] * len(claims)
+    scale = min(1.0, max(balance, 0.0) / total)
+    return [c * scale for c in claims]
+
+
+def shared_holdings(
+    position: dict, positions: list[dict], balance_of: Callable[[str], float]
+) -> tuple[float, float]:
+    """(your side, other side) of the wallet's balance that belongs to `position`.
+
+    `positions` = the stored positions (only open ones on the same wallet
+    count); `balance_of(token_id)` reads the wallet's balance of a token.
+    """
+    holder = position.get("holder", "eoa")
+    peers = [
+        p
+        for p in positions
+        if p.get("status") == "open"
+        and p.get("holder", "eoa") == holder
+        and p.get("position_id") != position.get("position_id")
+    ]
+    out = []
+    for token in (position.get("token_id"), position.get("unwanted_token_id")):
+        mine = token_claim(position, token) if token else 0.0
+        if mine <= 0:
+            out.append(0.0)
+            continue
+        claims = [mine] + [token_claim(p, token) for p in peers]
+        out.append(allocate_shared(balance_of(token), claims)[0])
+    return out[0], out[1]
 
 
 def position_pnl(

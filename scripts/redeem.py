@@ -89,6 +89,10 @@ def assess(position: dict, w3: Web3, deposit: str) -> Claim:
 
     held = bal(position.get("token_id")), bal(position.get("unwanted_token_id"))
     recorded = recorded_holdings(position)
+    if position.get("pending") == "sale":
+        # The buy's sale was delayed and never recorded: other-side tokens
+        # that are gone may have been sold, so don't count them as paid out.
+        recorded = recorded[0], min(recorded[1], held[1])
     # Still in the wallet: ours to redeem. Recorded but gone (per side):
     # auto-redeem paid it, e.g. the winning side, leaving the worthless one.
     # Capped at the recorded shares: other positions may share the balance.

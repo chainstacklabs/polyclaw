@@ -35,3 +35,21 @@ def test_market_carries_fee_schedule_only_when_fees_are_on():
     off = GammaClient()._parse_market({**base, "feesEnabled": False, "feeSchedule": SPORTS})
     assert on.fee_schedule == SPORTS
     assert off.fee_schedule is None
+
+
+def test_builder_fee_comes_off_net_proceeds():
+    # 10 shares sold for 6.5 gross; builder takes 1% of notional on top.
+    net = net_sale_proceeds(10, 6.5, {"exponent": 1, "rate": 0.05}, builder_rate=0.01)
+    assert net == pytest.approx(6.5 - 10 * 0.05 * 0.65 * 0.35 - 0.065)
+
+
+def test_format_price_shows_sub_cent_floors():
+    from lib.trading import format_price
+
+    assert (format_price(0.31), format_price(0.005), format_price(0.0)) == ("0.31", "0.005", "0.00")
+
+
+def test_cli_number_keeps_every_digit():
+    from lib.trading import cli_number
+
+    assert (cli_number(1234.567), cli_number(20.0), cli_number(0.31)) == ("1234.567", "20", "0.31")
