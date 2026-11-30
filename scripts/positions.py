@@ -3,7 +3,8 @@
 
 P&L = value of what the wallet holds now + pUSD already back - what the
 position cost. See lib/pnl.py. Holdings are read from the chain when
-CHAINSTACK_NODE and the wallet are configured, else from recorded trades.
+CHAINSTACK_NODE and the wallet are configured, else from recorded trades;
+positions on the same token share its balance (lib.pnl.shared_holdings).
 """
 
 import sys
@@ -23,10 +24,10 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from dotenv import load_dotenv
 load_dotenv(Path(__file__).parent.parent / ".env")
 
-from lib.position_storage import PositionStorage, PositionEntry
+from lib.position_storage import PositionStorage, PositionEntry, PositionsFileError
 from lib.gamma_client import GammaClient
 from lib.payout import payout_rates
-from lib.pnl import position_pnl
+from lib.pnl import position_pnl, shared_holdings
 from lib.wallet_manager import WalletManager
 
 
@@ -41,11 +42,24 @@ def format_pnl(value: float) -> str:
 
 
 class BalanceReader:
-    """On-chain (your side, other side) balances, or None when they can't be read."""
+    """On-chain (your side, other side) balances, or None when they can't be read.
 
-    def __init__(self, manager: Optional[WalletManager] = None):
+    The wallet's balance of a token is split between the open positions that
+    recorded holding it, each capped at its recorded shares.
+    """
+
+    def __init__(
+        self, manager: Optional[WalletManager] = None, positions: Optional[list[dict]] = None
+    ):
         self.manager = manager or WalletManager()
         self.available = bool(self.manager.is_configured and self.manager.rpc_url)
+        self._positions = positions
+        self._balances: dict[tuple, float] = {}
+
+    def _open_positions(self) -> list[dict]:
+        if self._positions is None:
+            self._positions = PositionStorage().get_open()
+        return self._positions
 
     def owner(self, position: dict) -> Optional[str]:
         if position.get("holder") == "deposit":
@@ -57,13 +71,17 @@ class BalanceReader:
         if not owner or not position.get("token_id"):
             return None
         protocol = position.get("protocol", "v1")
+
+        def balance_of(token_id: str) -> float:
+            key = (owner, token_id, protocol)
+            if key not in self._balances:
+                self._balances[key] = self.manager.token_balance(owner, token_id, protocol)
+            return self._balances[key]
+
         try:
-            shares = self.manager.token_balance(owner, position["token_id"], protocol)
-            other_id = position.get("unwanted_token_id")
-            other = self.manager.token_balance(owner, other_id, protocol) if other_id else 0.0
+            return shared_holdings(position, self._open_positions(), balance_of)
         except Exception:
             return None
-        return shares, other
 
     def payout(self, position: dict) -> Optional[tuple[float, float]]:
         """(your side, other side) payout per share once resolved on-chain."""
@@ -93,13 +111,30 @@ async def calculate_position_pnl(position: dict, gamma: GammaClient, balances) -
     }
 
 
+def pending_tag(position: dict) -> Optional[str]:
+    """What's unconfirmed: "split" / "sale" (the buy's), "sell" (an exit's
+    delayed sale or unconfirmed merge), both as e.g. "split, sell", or None."""
+    tags = [position["pending"]] if position.get("pending") else []
+    if any(
+        e.get("pending") or float(e.get("merge_pending_shares") or 0) > 0
+        for e in position.get("exits") or []
+    ):
+        tags.append("sell")
+    return ", ".join(tags) or None
+
+
 async def cmd_list(args):
     """List positions with P&L."""
     storage = PositionStorage()
     gamma = GammaClient()
-    balances = BalanceReader()
+    try:
+        stored = storage.load_all()
+    except PositionsFileError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    balances = BalanceReader(positions=[p for p in stored if p.get("status") == "open"])
 
-    positions = storage.load_all() if args.all else storage.get_open()
+    positions = stored if args.all else [p for p in stored if p.get("status") == "open"]
     if not positions:
         print("No positions found.")
         return 0
@@ -114,6 +149,7 @@ async def cmd_list(args):
             "market": pos["question"],
             "side": pos["position"],
             "status": pos.get("status"),
+            "pending": pending_tag(pos),
             **info,
         }
         rows.append(row)
@@ -146,6 +182,8 @@ async def cmd_list(args):
             market = f"[resolved {r['market_outcome']}] " + market
         elif r["status"] != "open":
             market = f"[{r['status']}] " + market
+        if r.get("pending"):
+            market = f"[{r['pending']} pending] " + market
         print(
             f"{r['position_id'][:8]:<9} {r['side']:<4} {r['shares']:>7.2f} {r['price']:>5.2f} "
             f"{cost:>8} {value:>8} {back:>8} {format_pnl(r['pnl']):>9}  "
@@ -164,13 +202,24 @@ async def cmd_list(args):
         print(f"{failed} position(s) skipped: market lookup failed.")
     if redeemable:
         print(f"{redeemable} resolved position(s) to claim: run `polyclaw redeem list`.")
+    if any(r.get("pending") for r in rows):
+        print(
+            "[split pending]: the relayer hadn't confirmed the buy's split; [sale pending]: the "
+            "other side's sale was delayed; [sell pending]: an exit's sale was delayed or its "
+            "merge unconfirmed. Shares come from the wallet; cost and P&L may be off."
+        )
     return 0
 
 
 async def cmd_show(args):
     """Show position details."""
     storage = PositionStorage()
-    matches = [p for p in storage.load_all() if p["position_id"].startswith(args.position_id)]
+    try:
+        stored = storage.load_all()
+    except PositionsFileError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    matches = [p for p in stored if p["position_id"].startswith(args.position_id)]
 
     if not matches:
         print(f"Position not found: {args.position_id}")
@@ -183,7 +232,10 @@ async def cmd_show(args):
         return 1
 
     pos = matches[0]
-    pnl_info = await calculate_position_pnl(pos, GammaClient(), BalanceReader())
+    open_positions = [p for p in stored if p.get("status") == "open"]
+    pnl_info = await calculate_position_pnl(
+        pos, GammaClient(), BalanceReader(positions=open_positions)
+    )
     print(json.dumps({**pos, "pnl_info": pnl_info}, indent=2))
     return 0
 

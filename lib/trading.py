@@ -22,13 +22,16 @@ returns a client acting for it. Its address is cached so read-only commands
 import json
 import math
 import os
-from typing import Callable, Optional
+import time
+from dataclasses import dataclass
+from typing import Callable, Optional, Sequence
 
 from eth_account import Account
 
 from lib.position_storage import get_storage_dir
 
 WALLET_CACHE = get_storage_dir() / "wallet.json"
+CLOB_API_BASE = "https://clob.polymarket.com"
 
 # Guardrail: largest single trade the skill will execute without an explicit
 # higher limit in the environment.
@@ -39,6 +42,11 @@ DEFAULT_MIN_ORDER_SHARES = 5.0
 # Approvals per relayed transaction. The relayer rejected all 17 in one batch
 # (Cloudflare 400) and accepted batches of 4 (2026-11-23, SDK 0.20.0).
 APPROVAL_BATCH_SIZE = 4
+# Share amounts below this are rounding dust: the SDK floors order sizes to
+# 2 decimals, so up to 0.01 can stay unsold.
+DUST_SHARES = 0.01
+# How long to poll an order the exchange answered "delayed" for its fill.
+DELAYED_ORDER_WAIT_S = 15.0
 
 
 class ConfigError(Exception):
@@ -86,6 +94,51 @@ def builder_code() -> Optional[str]:
     return os.environ.get("POLY_BUILDER_CODE", "").strip() or None
 
 
+def builder_taker_rate() -> float:
+    """Taker fee rate of POLY_BUILDER_CODE's builder (fraction of notional); 0 without one.
+
+    The SDK charges it on top of Polymarket's taker fee, as notional x rate.
+    Read from the CLOB's public builder-fees endpoint (the one the SDK uses).
+    """
+    code = builder_code()
+    if not code:
+        return 0.0
+    import httpx
+    from polymarket.models import BuilderFeeRates
+
+    try:
+        resp = httpx.get(f"{CLOB_API_BASE}/fees/builder-fees/{code}", timeout=15)
+        resp.raise_for_status()
+        return float(BuilderFeeRates.parse_response(resp.json()).taker)
+    except Exception as e:
+        raise ConfigError(f"Could not read the builder fee for POLY_BUILDER_CODE: {e}") from e
+
+
+def sdk_environment():
+    """The SDK's production environment, with RPC reads on CHAINSTACK_NODE.
+
+    The SDK reads balances over its own default RPC (polygon.drpc.org) before
+    a merge and doesn't expose a setting for it; when that host is down or
+    unreachable, merges fail. Swap in the configured node. Uses the SDK's
+    private environment builder (pinned SDK version, covered by a test);
+    falls back to the default if that changes.
+    """
+    from polymarket import PRODUCTION
+
+    rpc = os.environ.get("CHAINSTACK_NODE", "").strip()
+    if not rpc:
+        return PRODUCTION
+    try:
+        from dataclasses import replace
+
+        from polymarket.environments import _create_environment
+
+        config = replace(PRODUCTION._config, rpc_url=rpc)
+        return _create_environment(name=PRODUCTION.name, config=config)
+    except Exception:
+        return PRODUCTION
+
+
 def create_client():
     """Authenticated SecureClient acting for the signer's deposit wallet.
 
@@ -98,20 +151,28 @@ def create_client():
     client = SecureClient.create(
         private_key=private_key(),
         api_key=RelayerApiKey(key=key, address=address),
+        environment=sdk_environment(),
     )
     cache_deposit_wallet(signer_address(), str(client.wallet))
     return client
 
 
-def set_trading_approvals(client) -> int:
+def set_trading_approvals(client, neg_risk_adapter_approved: Optional[bool]) -> int:
     """Grant the deposit wallet's missing trading approvals in small batches.
+
+    Also grants the NegRiskAdapter CTF approval the SDK leaves out (needed to
+    sell on neg-risk markets) unless `neg_risk_adapter_approved` is True.
 
     ``setup_trading_approvals()`` relays every missing approval (17 on a new
     wallet) as one batch, which the relayer rejects (Cloudflare 400). Raises
     on the first failed batch; a re-run skips approvals already granted.
+    The approval state is indexed and lags the chain, so a re-run right after
+    a setup can resend approvals that just landed (harmless, gasless).
     Returns the number of approvals sent.
     """
     from polymarket.calls import erc20_approval_call, erc1155_set_approval_for_all_call
+
+    from lib.contracts import CONTRACTS
 
     missing = client.get_trading_approvals_state().missing
     calls = [
@@ -123,6 +184,15 @@ def set_trading_approvals(client) -> int:
         )
         for a in missing.erc1155
     ]
+    # Missing, or unknown (no RPC): granting it twice is harmless.
+    if neg_risk_adapter_approved is not True:
+        calls.append(
+            erc1155_set_approval_for_all_call(
+                token_address=CONTRACTS["CTF"],
+                operator=CONTRACTS["NEG_RISK_ADAPTER"],
+                approved=True,
+            )
+        )
     batches = [
         calls[i : i + APPROVAL_BATCH_SIZE] for i in range(0, len(calls), APPROVAL_BATCH_SIZE)
     ]
@@ -191,12 +261,129 @@ def taker_fee(shares: float, price: float, schedule: Optional[dict]) -> float:
     return shares * rate * price**exponent * (1 - price) ** exponent
 
 
-def net_sale_proceeds(shares: float, gross: float, schedule: Optional[dict]) -> float:
+def net_sale_proceeds(
+    shares: float,
+    gross: float,
+    schedule: Optional[dict],
+    builder_rate: float = 0.0,
+    fills: Sequence[tuple[float, float]] = (),
+) -> float:
     """pUSD a SELL fill pays into the wallet. The order response's
-    taking_amount is before the taker fee."""
+    taking_amount is before the taker fee and any builder fee.
+
+    `fills` = (shares, price) per fill, when known: the taker fee isn't
+    linear in price, so one fee at the average price would overstate it."""
     if shares <= 0:
         return 0.0
-    return round(gross - taker_fee(shares, gross / shares, schedule), 6)
+    taker = (
+        sum(taker_fee(n, price, schedule) for n, price in fills)
+        if fills
+        else taker_fee(shares, gross / shares, schedule)
+    )
+    return round(gross - taker - gross * builder_rate, 6)
+
+
+def format_price(price: float) -> str:
+    """Price for display: 2 decimals, 3 under a cent (0.001-tick books)."""
+    return f"{price:.2f}" if price >= 0.01 or price == 0 else f"{price:.3f}"
+
+
+def cli_number(value: float) -> str:
+    """A number as typed on a command line: no exponent, no trailing zeros."""
+    return f"{value:.6f}".rstrip("0").rstrip(".")
+
+
+@dataclass
+class Fill:
+    """What a SELL order filled: shares and pUSD before fees."""
+
+    shares: float
+    gross: float
+    # The exchange answered "delayed" and the fill still wasn't known after
+    # DELAYED_ORDER_WAIT_S: shares and gross are unknown (0), not unfilled.
+    pending: bool = False
+    # gross is shares x the order's floor price: a lower bound, used when the
+    # order's trade records can't be read.
+    estimated: bool = False
+    # (shares, price) per fill, when read from the trade records
+    fills: tuple[tuple[float, float], ...] = ()
+
+
+def matched_fills(client, order) -> Optional[list[tuple[float, float]]]:
+    """(shares, price) of each fill of a matched SELL order, from its trade records.
+
+    Each resting order it hit pays its own price; one on the other outcome
+    token (matched by merging) pays 1 - its price. None when the trades can't
+    be read or don't add up to the order's matched size. The SDK may leave
+    `associate_trades` empty: then the account's trades on the order's token
+    are searched for it.
+    """
+    matched = float(order.size_matched)
+    fills: list[tuple[float, float]] = []
+    try:
+        if order.associate_trades:
+            queries = [{"id": trade_id} for trade_id in order.associate_trades]
+        else:
+            queries = [{"asset_id": str(order.asset_id)}]
+        for query in queries:
+            for page in client.list_account_trades(**query):
+                for trade in page.items:
+                    if trade.taker_order_id != order.id:
+                        continue
+                    if trade.maker_orders:
+                        for maker in trade.maker_orders:
+                            amount, price = float(maker.matched_amount), float(maker.price)
+                            if str(maker.asset_id) != str(order.asset_id):
+                                price = 1 - price
+                            fills.append((amount, price))
+                    else:
+                        fills.append((float(trade.size), float(trade.price)))
+                found = sum(n for n, _ in fills)
+                if not order.associate_trades and found >= matched - 0.01:
+                    break  # all its shares found; skip older pages
+    except Exception:
+        return None
+    shares = sum(n for n, _ in fills)
+    if shares <= 0 or abs(shares - matched) > 0.01:
+        return None
+    return fills
+
+
+def order_fill(
+    client,
+    resp,
+    *,
+    wait_s: float = DELAYED_ORDER_WAIT_S,
+    poll_s: float = 1.0,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> Fill:
+    """Fill of an accepted SELL order.
+
+    A "delayed" order (the exchange holds marketable orders on some markets
+    for a few seconds) comes back with zero amounts. Poll `get_order` until
+    it leaves that state; if it never does, report the fill as pending.
+    """
+    shares, gross = float(resp.making_amount), float(resp.taking_amount)
+    if str(getattr(resp, "status", "")).lower() != "delayed" or shares > 0:
+        return Fill(shares, gross)
+    deadline = clock() + wait_s
+    while clock() < deadline:
+        sleep(poll_s)
+        try:
+            order = client.get_order(order_id=resp.order_id)
+        except Exception:
+            continue  # 404 until the order is visible, or a transient error
+        if str(order.status).lower() in ("delayed", "live"):
+            continue
+        matched = float(order.size_matched)
+        if matched <= 0:
+            return Fill(0.0, 0.0)
+        fills = matched_fills(client, order)
+        if fills is None:
+            return Fill(matched, matched * float(order.price), estimated=True)
+        return Fill(matched, sum(n * p for n, p in fills), fills=tuple(fills))
+    return Fill(0.0, 0.0, pending=True)
 
 
 def compute_sell_floor(price: float, slippage_pct: float = 10.0) -> float:

@@ -1,6 +1,7 @@
 """Position storage - JSON file with atomic writes."""
 
 import json
+import shutil
 import threading
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
@@ -17,6 +18,10 @@ POSITIONS_FILE = get_storage_dir() / "positions.json"
 
 # Global lock for thread-safe file operations
 _storage_lock = threading.Lock()
+
+
+class PositionsFileError(ValueError):
+    """positions.json can't be read; nothing is written to it until it's fixed."""
 
 
 @dataclass
@@ -36,8 +41,8 @@ class PositionEntry:
     entry_amount: float  # USD spent on split
     entry_price: float  # Price at time of purchase
 
-    # Transaction records
-    split_tx: str
+    # Transaction records (split_tx is None while the split is unconfirmed)
+    split_tx: Optional[str]
     clob_order_id: Optional[str] = None
     clob_filled: bool = False
 
@@ -55,7 +60,8 @@ class PositionEntry:
     holder: str = "eoa"
     unwanted_token_id: Optional[str] = None
     sold_shares: float = 0.0
-    # pUSD the unwanted side sold for at buy time (None before polyclaw 0.3.0).
+    # pUSD the unwanted side sold for at buy time (None before polyclaw 0.3.0,
+    # or while the sale is pending).
     sell_proceeds: Optional[float] = None
     # pUSD paid out by `redeem` (None before polyclaw 0.3.0).
     redeem_payout: Optional[float] = None
@@ -63,6 +69,12 @@ class PositionEntry:
     protocol: str = "v1"
     # Sells and merges done by `polyclaw sell`, oldest first.
     exits: list = field(default_factory=list)
+    # What the buy couldn't confirm: "split" (the relayer accepted it but
+    # didn't confirm in time) or "sale" (the exchange delayed the unwanted
+    # side's order and its fill wasn't known). None when nothing is pending.
+    pending: Optional[str] = None
+    # Relayer transaction id of the split, to look it up when it's pending.
+    split_relayer_id: Optional[str] = None
 
 
 class PositionStorage:
@@ -72,19 +84,33 @@ class PositionStorage:
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
+    @property
+    def backup_path(self) -> Path:
+        """Copy of the file as it was before the last write."""
+        return self.path.with_name(self.path.name + ".bak")
+
     def load_all(self) -> list[dict]:
-        """Load all positions from JSON file."""
+        """Load all positions. Raises PositionsFileError if the file is unreadable,
+        so a write never replaces positions it couldn't read."""
         if not self.path.exists():
             return []
         try:
-            return json.loads(self.path.read_text())
-        except json.JSONDecodeError:
-            return []
+            data = json.loads(self.path.read_text())
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            raise PositionsFileError(
+                f"{self.path} is not valid JSON ({e}). polyclaw won't write to it until "
+                f"it's fixed; {self.backup_path} holds the copy before the last write."
+            ) from e
+        if not isinstance(data, list):
+            raise PositionsFileError(f"{self.path} should hold a JSON list of positions")
+        return data
 
     def save_all(self, positions: list[dict]) -> None:
-        """Atomic write all positions to file."""
+        """Atomic write all positions to file, keeping the previous file as .bak."""
         temp = self.path.with_suffix(".tmp")
         temp.write_text(json.dumps(positions, indent=2))
+        if self.path.exists():
+            shutil.copy2(self.path, self.backup_path)
         temp.replace(self.path)
 
     def add(self, entry: PositionEntry) -> None:
@@ -101,11 +127,6 @@ class PositionStorage:
             if p.get("position_id") == position_id:
                 return p
         return None
-
-    def get_by_market(self, market_id: str) -> list[dict]:
-        """Get all positions for a market."""
-        positions = self.load_all()
-        return [p for p in positions if p.get("market_id") == market_id]
 
     def get_open(self) -> list[dict]:
         """Get all open positions."""
@@ -139,17 +160,6 @@ class PositionStorage:
                     return True
             return False
 
-    def set_condition_id(self, position_id: str, condition_id: str) -> bool:
-        """Backfill condition_id on positions written before it was tracked (thread-safe)."""
-        with _storage_lock:
-            positions = self.load_all()
-            for p in positions:
-                if p.get("position_id") == position_id:
-                    p["condition_id"] = condition_id
-                    self.save_all(positions)
-                    return True
-            return False
-
     def record_exit(self, position_id: str, exit_record: dict, close: bool) -> bool:
         """Append a sell/merge record; close the position if it's fully exited."""
         with _storage_lock:
@@ -159,17 +169,6 @@ class PositionStorage:
                     p.setdefault("exits", []).append(exit_record)
                     if close:
                         p["status"] = "closed"
-                    self.save_all(positions)
-                    return True
-            return False
-
-    def update_notes(self, position_id: str, notes: str) -> bool:
-        """Update position notes (thread-safe)."""
-        with _storage_lock:
-            positions = self.load_all()
-            for p in positions:
-                if p.get("position_id") == position_id:
-                    p["notes"] = notes
                     self.save_all(positions)
                     return True
             return False

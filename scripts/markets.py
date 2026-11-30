@@ -38,9 +38,22 @@ def format_market_row(market, truncate: int = 0) -> dict:
         "question": question,
         "yes": format_price(market.yes_price),
         "no": format_price(market.no_price),
+        # What YES and NO stand for: "Yes"/"No", or e.g. "Over"/"Under"
+        "outcomes": {"YES": market.outcome_name("YES"), "NO": market.outcome_name("NO")},
         "volume_24h": format_volume(market.volume_24h),
         "volume_total": format_volume(market.volume),
     }
+
+
+def table_question(market, full: bool, width: int = 60) -> str:
+    """Question for the terminal table, with the outcome names when they
+    aren't Yes/No (YES = the first outcome, NO = the second)."""
+    question = market.question
+    if not full and len(question) > width:
+        question = question[:width] + "..."
+    if market.named_outcomes:
+        question += f" [YES={market.outcome_name('YES')}, NO={market.outcome_name('NO')}]"
+    return question
 
 
 async def cmd_trending(args):
@@ -56,7 +69,7 @@ async def cmd_trending(args):
         print(f"{'ID':<12} {'YES':>6} {'NO':>6} {'24h Vol':>10} {'Question'}")
         print("-" * 80)
         for m in markets:
-            question = m.question if args.full else (m.question[:60] + "..." if len(m.question) > 60 else m.question)
+            question = table_question(m, args.full)
             print(f"{m.id[:12]:<12} {format_price(m.yes_price):>6} {format_price(m.no_price):>6} {format_volume(m.volume_24h):>10} {question}")
 
 
@@ -77,7 +90,7 @@ async def cmd_search(args):
         print(f"{'ID':<12} {'YES':>6} {'NO':>6} {'24h Vol':>10} {'Question'}")
         print("-" * 80)
         for m in markets:
-            question = m.question if args.full else (m.question[:60] + "..." if len(m.question) > 60 else m.question)
+            question = table_question(m, args.full)
             print(f"{m.id[:12]:<12} {format_price(m.yes_price):>6} {format_price(m.no_price):>6} {format_volume(m.volume_24h):>10} {question}")
 
 
@@ -112,6 +125,7 @@ async def cmd_details(args):
             "yes": market.yes_price,
             "no": market.no_price,
         },
+        "outcomes": {"yes": market.outcome_name("YES"), "no": market.outcome_name("NO")},
         "tokens": {
             "yes_token_id": market.yes_token_id,
             "no_token_id": market.no_token_id,
@@ -156,36 +170,43 @@ async def cmd_events(args):
             print(f"  Slug: {e.slug}")
             print(f"  Markets: {len(e.markets)}")
             for m in e.markets[:3]:
-                question = m.question if args.full else (m.question[:70] + "..." if len(m.question) > 70 else m.question)
+                question = table_question(m, args.full, width=70)
                 print(f"    - {question} (YES: {format_price(m.yes_price)})")
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Market browsing")
     parser.add_argument("--json", action="store_true", help="JSON output")
+    # --json also works after the subcommand; SUPPRESS keeps a missing one
+    # from resetting the value given before it.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output")
     subparsers = parser.add_subparsers(dest="command", help="Commands")
 
     # Trending
-    trending_parser = subparsers.add_parser("trending", help="Show trending markets")
+    trending_parser = subparsers.add_parser("trending", parents=[common], help="Show trending markets")
     trending_parser.add_argument("--limit", type=int, default=20, help="Number of markets")
     trending_parser.add_argument("--full", action="store_true", help="Show full question text")
 
     # Search
-    search_parser = subparsers.add_parser("search", help="Search markets")
+    search_parser = subparsers.add_parser("search", parents=[common], help="Search markets")
     search_parser.add_argument("query", help="Search query")
     search_parser.add_argument("--limit", type=int, default=20, help="Number of results")
     search_parser.add_argument("--full", action="store_true", help="Show full question text")
 
     # Details
-    details_parser = subparsers.add_parser("details", help="Market details")
+    details_parser = subparsers.add_parser("details", parents=[common], help="Market details")
     details_parser.add_argument("market_id", help="Market ID, slug, or URL")
 
     # Events
-    events_parser = subparsers.add_parser("events", help="Show events/groups")
+    events_parser = subparsers.add_parser("events", parents=[common], help="Show events/groups")
     events_parser.add_argument("--limit", type=int, default=10, help="Number of events")
     events_parser.add_argument("--full", action="store_true", help="Show full question text")
+    return parser
 
-    args = parser.parse_args()
+
+def main():
+    args = build_parser().parse_args()
 
     if args.command == "trending":
         return asyncio.run(cmd_trending(args))
@@ -196,7 +217,7 @@ def main():
     elif args.command == "events":
         return asyncio.run(cmd_events(args))
     else:
-        parser.print_help()
+        build_parser().print_help()
         return 1
 
 

@@ -1,7 +1,7 @@
 """Polymarket Gamma API client for market browsing."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 import httpx
@@ -28,16 +28,31 @@ class Market:
     end_date: str
     active: bool
     closed: bool
+    # From Gamma's resolution status (see `resolution`); `outcome` is the
+    # winning outcome's name, "50-50" for a split payout.
     resolved: bool
     outcome: Optional[str]
-    # Protocol: "v1" = CTF market (clobTokenIds) — the only kind polyclaw
-    # trades. "v2" = Polymarket Protocol V2 (positionIds, ExchangeV3).
+    # Protocol: "v1" = CTF market (clobTokenIds), "v2" = Polymarket
+    # Protocol V2 (positionIds, ExchangeV3). polyclaw trades both.
     version: Optional[str] = None
     # Minimum order size in shares (Gamma `orderMinSize`).
     order_min_size: Optional[float] = None
     accepting_orders: bool = True
     # Gamma `feeSchedule` when `feesEnabled`; None = no taker fee.
     fee_schedule: Optional[dict] = None
+    # Outcome names [outcome 0, outcome 1] (Gamma `outcomes`). The CLI calls
+    # them YES and NO, but many markets name them "Over"/"Under" or teams.
+    outcomes: list[str] = field(default_factory=lambda: ["Yes", "No"])
+
+    def outcome_name(self, side: str) -> str:
+        """Gamma's name for the CLI side: YES = outcome 0, NO = outcome 1."""
+        i = 0 if side.upper() == "YES" else 1
+        return self.outcomes[i] if i < len(self.outcomes) else side.upper()
+
+    @property
+    def named_outcomes(self) -> bool:
+        """True when the outcomes aren't simply Yes/No."""
+        return [o.lower() for o in self.outcomes[:2]] != ["yes", "no"]
 
 
 @dataclass
@@ -71,6 +86,40 @@ def outcome_token_ids(data: dict) -> list[str]:
         return []
     ids = json.loads(raw) if isinstance(raw, str) else raw
     return [str(i) for i in ids if str(i).isdigit()]
+
+
+def _json_list(value) -> list:
+    """Gamma sends lists as JSON-encoded strings."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return []
+    return list(value) if isinstance(value, list) else []
+
+
+def resolution(data: dict) -> tuple[bool, Optional[str]]:
+    """(resolved, winning outcome name) from a Gamma market.
+
+    Gamma has no `resolved`/`outcome` fields. A resolved market is closed with
+    `umaResolutionStatus` "resolved" (v1, UMA oracle) or `resolutionStatus`
+    "resolved" (v2), and its `outcomePrices` are the payout: "1" for the
+    winner, "0" for the loser (checked live 2026-11-29).
+    """
+    statuses = (data.get("umaResolutionStatus"), data.get("resolutionStatus"))
+    if not data.get("closed") or "resolved" not in statuses:
+        return False, None
+    names = _json_list(data.get("outcomes")) or ["Yes", "No"]
+    try:
+        prices = [float(p) for p in _json_list(data.get("outcomePrices"))]
+    except (TypeError, ValueError):
+        prices = []
+    winners = [str(n) for n, p in zip(names, prices) if p == 1.0]
+    if len(winners) == 1:
+        return True, winners[0]
+    if prices and all(p == 0.5 for p in prices):
+        return True, "50-50"
+    return True, None
 
 
 class GammaClient:
@@ -159,7 +208,8 @@ class GammaClient:
     def _parse_market(self, data: dict) -> Market:
         """Parse market JSON into Market dataclass."""
         clob_tokens = outcome_token_ids(data)
-        prices = json.loads(data.get("outcomePrices", "[0.5, 0.5]"))
+        prices = _json_list(data.get("outcomePrices")) or [0.5, 0.5]
+        resolved, outcome = resolution(data)
 
         return Market(
             id=data.get("id", ""),
@@ -176,14 +226,15 @@ class GammaClient:
             end_date=data.get("endDate", ""),
             active=data.get("active", True),
             closed=data.get("closed", False),
-            resolved=data.get("resolved", False),
-            outcome=data.get("outcome"),
+            resolved=resolved,
+            outcome=outcome,
             version=data.get("version"),
             order_min_size=(
                 float(data["orderMinSize"]) if data.get("orderMinSize") else None
             ),
             accepting_orders=bool(data.get("acceptingOrders", True)),
             fee_schedule=data.get("feeSchedule") if data.get("feesEnabled") else None,
+            outcomes=[str(o) for o in _json_list(data.get("outcomes"))] or ["Yes", "No"],
         )
 
     def _parse_event(self, data: dict) -> MarketGroup:

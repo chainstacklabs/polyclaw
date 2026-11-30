@@ -34,6 +34,9 @@ class LLMEmptyReply(RuntimeError):
 # Empty replies with these finish reasons repeat on retry (same prompt, same
 # output budget) and each attempt is billed.
 _NO_RETRY_FINISH = ("length", "content_filter")
+# HTTP statuses worth retrying with backoff: rate limit, bad gateway,
+# unavailable, gateway timeout (OpenRouter returns these when a provider fails).
+_RETRY_STATUS = (429, 502, 503, 504)
 
 
 # =============================================================================
@@ -134,10 +137,10 @@ class LLMClient:
                 raise LLMEmptyReply(f"LLM {self.model} returned no text ({reason})")
 
             except httpx.HTTPStatusError as e:
-                if e.response.status_code == 429:
-                    # Rate limited, wait and retry
-                    wait_time = 2**attempt
-                    await asyncio.sleep(wait_time)
+                # Rate limited, or a gateway/provider hiccup: back off and retry
+                code = e.response.status_code
+                if code in _RETRY_STATUS and attempt < LLM_MAX_RETRIES - 1:
+                    await asyncio.sleep(2**attempt)
                     continue
                 raise
 
@@ -161,35 +164,3 @@ class LLMClient:
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
         await self.close()
 
-
-# =============================================================================
-# SINGLETON ACCESS
-# =============================================================================
-
-_llm_client: LLMClient | None = None
-
-
-def get_llm_client(model: str = DEFAULT_MODEL) -> LLMClient:
-    """
-    Get LLM client singleton.
-
-    Args:
-        model: Model identifier from OpenRouter
-
-    Returns:
-        LLMClient instance
-    """
-    global _llm_client
-
-    if _llm_client is None or _llm_client.model != model:
-        _llm_client = LLMClient(model=model)
-
-    return _llm_client
-
-
-async def close_llm_client() -> None:
-    """Close the LLM client connection."""
-    global _llm_client
-    if _llm_client:
-        await _llm_client.close()
-        _llm_client = None

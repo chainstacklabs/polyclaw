@@ -21,7 +21,12 @@ load_dotenv(Path(__file__).parent.parent / ".env")
 
 from web3 import Web3  # noqa: E402
 
-from lib.contracts import CONTRACTS, ERC20_ABI, POLYGON_CHAIN_ID  # noqa: E402
+from lib.contracts import (  # noqa: E402
+    CONTRACTS,
+    ERC20_ABI,
+    POLYGON_CHAIN_ID,
+    neg_risk_adapter_approved,
+)
 from lib.trading import (  # noqa: E402
     ConfigError,
     create_client,
@@ -84,7 +89,11 @@ def cmd_setup(args) -> int:
 
     print(f"Deposit wallet: {client.wallet}")
     try:
-        sent = set_trading_approvals(client)
+        try:
+            adapter_ok = neg_risk_adapter_approved(WalletManager().web3(), str(client.wallet))
+        except Exception:
+            adapter_ok = None  # no RPC: grant it anyway (harmless if already set)
+        sent = set_trading_approvals(client, adapter_ok)
     except Exception as e:
         print(f"Error: trading approvals failed: {e}", file=sys.stderr)
         print("Run `polyclaw wallet setup` again; granted approvals are skipped.", file=sys.stderr)

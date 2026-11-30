@@ -15,7 +15,13 @@ from typing import Optional
 
 from web3 import Web3
 
-from lib.contracts import CONTRACTS, CTF_ABI, ERC20_ABI, POSITION_MANAGER_ABI
+from lib.contracts import (
+    CONTRACTS,
+    CTF_ABI,
+    ERC20_ABI,
+    POSITION_MANAGER_ABI,
+    neg_risk_adapter_approved,
+)
 from lib.trading import cached_deposit_wallet, private_key, signer_address
 
 
@@ -78,22 +84,29 @@ class WalletManager:
             ),
         )
 
-    def token_balance(self, owner: str, token_id: str, protocol: str = "v1") -> float:
-        """Outcome-token balance (shares): CTF for v1 markets, PositionManager for v2."""
+    def token_balance(
+        self, owner: str, token_id: str, protocol: str = "v1", block="latest"
+    ) -> float:
+        """Outcome-token balance (shares): CTF for v1 markets, PositionManager for v2.
+
+        `block` = the block to read at, to read several balances at one state."""
         w3 = self.web3()
         if protocol == "v2":
             address, abi = CONTRACTS["POSITION_MANAGER"], POSITION_MANAGER_ABI
         else:
             address, abi = CONTRACTS["CTF"], CTF_ABI
         ledger = w3.eth.contract(address=Web3.to_checksum_address(address), abi=abi)
-        raw = ledger.functions.balanceOf(Web3.to_checksum_address(owner), int(token_id)).call()
+        raw = ledger.functions.balanceOf(Web3.to_checksum_address(owner), int(token_id)).call(
+            block_identifier=block
+        )
         return raw / 1e6
 
     def check_approvals(self) -> Optional[bool]:
-        """True if the deposit wallet has every approval the SDK trades with.
+        """True if the deposit wallet has every approval trading needs.
 
-        Asks the SDK (indexed Data API state). None if unknown (no deposit
-        wallet yet, or the lookup failed).
+        Asks the SDK (indexed Data API state), plus the NegRiskAdapter CTF
+        approval the SDK leaves out (read on-chain). None if unknown (no
+        deposit wallet yet, or a lookup failed).
         """
         deposit = self.deposit_wallet
         if not deposit:
@@ -102,6 +115,11 @@ class WalletManager:
 
         try:
             with PublicClient() as client:
-                return client.get_trading_approvals_state(wallet=deposit).is_fully_approved
+                if not client.get_trading_approvals_state(wallet=deposit).is_fully_approved:
+                    return False
+        except Exception:
+            return None
+        try:
+            return neg_risk_adapter_approved(self.web3(), deposit)
         except Exception:
             return None
