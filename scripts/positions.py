@@ -113,13 +113,14 @@ async def calculate_position_pnl(position: dict, gamma: GammaClient, balances) -
 
 def pending_tag(position: dict) -> Optional[str]:
     """What's unconfirmed: "split" / "sale" (the buy's), "sell" (an exit's
-    delayed sale or unconfirmed merge), or None."""
-    if position.get("pending"):
-        return position["pending"]
-    for e in position.get("exits") or []:
-        if e.get("pending") or float(e.get("merge_pending_shares") or 0) > 0:
-            return "sell"
-    return None
+    delayed sale or unconfirmed merge), both as e.g. "split, sell", or None."""
+    tags = [position["pending"]] if position.get("pending") else []
+    if any(
+        e.get("pending") or float(e.get("merge_pending_shares") or 0) > 0
+        for e in position.get("exits") or []
+    ):
+        tags.append("sell")
+    return ", ".join(tags) or None
 
 
 async def cmd_list(args):

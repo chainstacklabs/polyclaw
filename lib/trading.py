@@ -24,7 +24,7 @@ import math
 import os
 import time
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 from eth_account import Account
 
@@ -262,14 +262,25 @@ def taker_fee(shares: float, price: float, schedule: Optional[dict]) -> float:
 
 
 def net_sale_proceeds(
-    shares: float, gross: float, schedule: Optional[dict], builder_rate: float = 0.0
+    shares: float,
+    gross: float,
+    schedule: Optional[dict],
+    builder_rate: float = 0.0,
+    fills: Sequence[tuple[float, float]] = (),
 ) -> float:
     """pUSD a SELL fill pays into the wallet. The order response's
-    taking_amount is before the taker fee and any builder fee."""
+    taking_amount is before the taker fee and any builder fee.
+
+    `fills` = (shares, price) per fill, when known: the taker fee isn't
+    linear in price, so one fee at the average price would overstate it."""
     if shares <= 0:
         return 0.0
-    fees = taker_fee(shares, gross / shares, schedule) + gross * builder_rate
-    return round(gross - fees, 6)
+    taker = (
+        sum(taker_fee(n, price, schedule) for n, price in fills)
+        if fills
+        else taker_fee(shares, gross / shares, schedule)
+    )
+    return round(gross - taker - gross * builder_rate, 6)
 
 
 def format_price(price: float) -> str:
@@ -294,10 +305,12 @@ class Fill:
     # gross is shares x the order's floor price: a lower bound, used when the
     # order's trade records can't be read.
     estimated: bool = False
+    # (shares, price) per fill, when read from the trade records
+    fills: tuple[tuple[float, float], ...] = ()
 
 
-def matched_gross(client, order) -> Optional[float]:
-    """pUSD before fees a matched SELL order received, from its trade records.
+def matched_fills(client, order) -> Optional[list[tuple[float, float]]]:
+    """(shares, price) of each fill of a matched SELL order, from its trade records.
 
     Each resting order it hit pays its own price; one on the other outcome
     token (matched by merging) pays 1 - its price. None when the trades can't
@@ -306,7 +319,7 @@ def matched_gross(client, order) -> Optional[float]:
     are searched for it.
     """
     matched = float(order.size_matched)
-    total = shares = 0.0
+    fills: list[tuple[float, float]] = []
     try:
         if order.associate_trades:
             queries = [{"id": trade_id} for trade_id in order.associate_trades]
@@ -322,18 +335,18 @@ def matched_gross(client, order) -> Optional[float]:
                             amount, price = float(maker.matched_amount), float(maker.price)
                             if str(maker.asset_id) != str(order.asset_id):
                                 price = 1 - price
-                            total += amount * price
-                            shares += amount
+                            fills.append((amount, price))
                     else:
-                        total += float(trade.size) * float(trade.price)
-                        shares += float(trade.size)
-                if not order.associate_trades and shares >= matched - 0.01:
+                        fills.append((float(trade.size), float(trade.price)))
+                found = sum(n for n, _ in fills)
+                if not order.associate_trades and found >= matched - 0.01:
                     break  # all its shares found; skip older pages
     except Exception:
         return None
+    shares = sum(n for n, _ in fills)
     if shares <= 0 or abs(shares - matched) > 0.01:
         return None
-    return total
+    return fills
 
 
 def order_fill(
@@ -364,10 +377,12 @@ def order_fill(
         if str(order.status).lower() in ("delayed", "live"):
             continue
         matched = float(order.size_matched)
-        gross = matched_gross(client, order) if matched > 0 else 0.0
-        if gross is None:
+        if matched <= 0:
+            return Fill(0.0, 0.0)
+        fills = matched_fills(client, order)
+        if fills is None:
             return Fill(matched, matched * float(order.price), estimated=True)
-        return Fill(matched, gross)
+        return Fill(matched, sum(n * p for n, p in fills), fills=tuple(fills))
     return Fill(0.0, 0.0, pending=True)
 
 

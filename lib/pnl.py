@@ -104,6 +104,32 @@ def allocate_shared(balance: float, claims: list[float]) -> list[float]:
     return [c * scale for c in claims]
 
 
+def _peers(position: dict, positions: list[dict]) -> list[dict]:
+    """The other open positions on the same wallet."""
+    holder = position.get("holder", "eoa")
+    return [
+        p
+        for p in positions
+        if p.get("status") == "open"
+        and p.get("holder", "eoa") == holder
+        and p.get("position_id") != position.get("position_id")
+    ]
+
+
+def settled_peers(position: dict, positions: list[dict], token_id: str) -> list[dict]:
+    """Other open positions on the wallet with settled shares of `token_id`.
+
+    If `position` sells shares of it that an unconfirmed outcome of its own
+    may still spend, and that outcome lands after the sale is planned, the
+    sale takes these positions' shares.
+    """
+    return [
+        p
+        for p in _peers(position, positions)
+        if token_claim(p, token_id) - uncertain_claim(p, token_id) > 0
+    ]
+
+
 def shared_holdings(
     position: dict,
     positions: list[dict],
@@ -123,14 +149,7 @@ def shared_holdings(
     """
     if position.get("status") != "open":
         return 0.0, 0.0
-    holder = position.get("holder", "eoa")
-    peers = [
-        p
-        for p in positions
-        if p.get("status") == "open"
-        and p.get("holder", "eoa") == holder
-        and p.get("position_id") != position.get("position_id")
-    ]
+    peers = _peers(position, positions)
     out = []
     for token in (position.get("token_id"), position.get("unwanted_token_id")):
         mine = token_claim(position, token) if token else 0.0

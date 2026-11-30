@@ -37,7 +37,7 @@ load_dotenv(Path(__file__).parent.parent / ".env")
 from polymarket.errors import TransactionFailedError  # noqa: E402
 
 from lib.gamma_client import SUPPORTED_VERSIONS, GammaClient, Market  # noqa: E402
-from lib.pnl import shared_holdings  # noqa: E402
+from lib.pnl import settled_peers, shared_holdings, uncertain_claim  # noqa: E402
 from lib.position_storage import PositionStorage  # noqa: E402
 from lib.trading import (  # noqa: E402
     DEFAULT_MIN_ORDER_SHARES,
@@ -230,9 +230,27 @@ def _record(
     """Append the exit to positions.json; on failure keep it on the result."""
     record = {"time": datetime.now(timezone.utc).isoformat(), **record}
     try:
-        storage.record_exit(plan.position_id, record, close=close)
+        if not storage.record_exit(plan.position_id, record, close=close):
+            raise LookupError(f"Position {plan.position_id} is no longer in positions.json")
     except Exception as e:
         result.record_error = f"{e}\nUnrecorded exit: {json.dumps(record)}"
+
+
+def _refuse_unsettled_sale(position: dict, positions: list[dict], plan: SellPlan) -> None:
+    """Refuse a sale while this position's own unconfirmed split, sale or
+    merge may still spend its shares, if other positions hold the same token:
+    landing after the plan, it would leave the sale only their shares."""
+    if plan.sell_shares <= 0 or uncertain_claim(position, plan.token_id) <= 0:
+        return
+    peers = settled_peers(position, positions, plan.token_id)
+    if peers:
+        others = ", ".join(p.get("position_id", "?")[:8] for p in peers)
+        raise ValueError(
+            "This position has an unconfirmed split, sale or merge that may still "
+            f"spend the shares this sale would sell, and {others} holds the same "
+            "token: if it lands first, the sale takes their shares. Run `polyclaw "
+            f"positions` and try again once it lands. If it failed, sell {others} first."
+        )
 
 
 def execute_sell(client, plan: SellPlan, storage: PositionStorage) -> SellResult:
@@ -282,7 +300,11 @@ def execute_sell(client, plan: SellPlan, storage: PositionStorage) -> SellResult
                 result.sale_pending = fill.pending
                 result.proceeds_estimated = fill.estimated
                 result.proceeds = net_sale_proceeds(
-                    fill.shares, fill.gross, plan.fee_schedule, plan.builder_fee_rate
+                    fill.shares,
+                    fill.gross,
+                    plan.fee_schedule,
+                    plan.builder_fee_rate,
+                    fills=fill.fills,
                 )
                 if fill.pending:
                     result.error = (
@@ -425,6 +447,7 @@ def cmd_sell(args) -> int:
             min_price=args.min_price,
             builder_rate=builder_taker_rate,
         )
+        _refuse_unsettled_sale(position, storage.get_open(), plan)
     except (ValueError, ConfigError) as e:
         print(f"Refused: {e}", file=sys.stderr)
         return EXIT_REFUSED

@@ -229,6 +229,14 @@ class TestExecute:
         assert result.error is None
         assert storage.load_all()[0]["status"] == "open"
 
+    def test_sale_for_a_deleted_position_is_reported_unrecorded(self, tmp_path):
+        storage = _storage(tmp_path)
+        plan = plan_sell(_position(), _market(), 10, 0, _estimate(0.5))
+        storage.delete(plan.position_id)  # gone between planning and recording
+        result = execute_sell(_client(sold=10.0, proceeds=5.0), plan, storage)
+        assert "no longer in positions.json" in result.record_error
+        assert "Unrecorded exit" in result.record_error
+
     def test_rejected_order_records_nothing(self, tmp_path):
         storage = _storage(tmp_path)
         plan = plan_sell(_position(), _market(), 10, 0, _estimate(0.5))
@@ -607,3 +615,26 @@ def test_merge_only_exit_skips_the_builder_fee_lookup(tmp_path, monkeypatch):
     args.min_price = 0.01
     assert sell.cmd_sell(args) == 1
     client.place_market_order.assert_not_called()
+
+
+def test_cmd_sell_refuses_to_sell_shares_a_pending_merge_may_spend(tmp_path, monkeypatch, capsys):
+    from argparse import Namespace
+
+    # abcd's merge of its 10 pairs is unconfirmed; ffff holds 10 settled YES.
+    # Selling abcd's 10 YES now would sell ffff's if the merge lands first.
+    sell, client = _cmd_sell_env(tmp_path, monkeypatch, {"111": 20.0, "222": 10.0})
+    storage = sell.PositionStorage()
+    storage.add(PositionEntry(
+        position_id="ffff0000", market_id="559651", question="q", position="YES",
+        token_id="111", entry_time="t", entry_amount=10, entry_price=0.3, split_tx="0xs",
+        condition_id="0xcond", holder="deposit", unwanted_token_id="222", sold_shares=10,
+    ))
+    storage.record_exit("abcd1234-0000", {
+        "merged_shares": 0.0, "merge_pending_shares": 10.0, "merge_relayer_id": "r1",
+        "sold_shares": 0.0, "proceeds": 0.0,
+    }, close=False)
+    args = Namespace(position_id="abcd", shares=10.0, slippage=5.0, min_price=0.01,
+                     yes=True, json=False)
+    assert sell.cmd_sell(args) == sell.EXIT_REFUSED
+    client.place_market_order.assert_not_called()
+    assert "ffff0000 holds the same token" in capsys.readouterr().err

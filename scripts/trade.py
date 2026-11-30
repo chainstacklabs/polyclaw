@@ -252,7 +252,11 @@ def execute_buy(client, plan: BuyPlan, storage: PositionStorage) -> BuyResult:
                 result.sale_pending = fill.pending
                 result.proceeds_estimated = fill.estimated
                 result.sell_proceeds = net_sale_proceeds(
-                    fill.shares, fill.gross, plan.fee_schedule, plan.builder_fee_rate
+                    fill.shares,
+                    fill.gross,
+                    plan.fee_schedule,
+                    plan.builder_fee_rate,
+                    fills=fill.fills,
                 )
                 if fill.pending:
                     result.sell_error = (

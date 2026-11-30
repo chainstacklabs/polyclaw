@@ -618,3 +618,6 @@ def test_positions_tags_pending_exits_too():
     assert pending_tag(_pos(exits=[{"pending": True, "order_id": "0xe"}])) == "sell"
     assert pending_tag(_pos(exits=[{"merge_pending_shares": 10.0}])) == "sell"
     assert pending_tag(_pos(exits=[{"pending": False, "sold_shares": 10.0}])) is None
+    # A landed-or-not split and an unconfirmed merge: both are shown
+    both = _pos(pending="split", exits=[{"merge_pending_shares": 10.0}])
+    assert pending_tag(both) == "split, sell"

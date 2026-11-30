@@ -2,7 +2,13 @@
 
 from types import SimpleNamespace as NS
 
-from lib.trading import matched_gross
+from lib.trading import matched_fills, net_sale_proceeds
+
+
+def matched_gross(client, order):
+    fills = matched_fills(client, order)
+    return None if fills is None else sum(n * p for n, p in fills)
+
 
 TOKEN = "111"
 
@@ -54,3 +60,11 @@ def test_empty_associate_trades_reads_the_tokens_account_trades():
     client = NS(list_account_trades=list_account_trades)
     assert abs(matched_gross(client, _order(())) - 1.90) < 1e-9
     assert calls == [{"asset_id": TOKEN}]
+
+
+def test_fee_is_charged_per_fill():
+    # 5 at 0.20 and 5 at 0.80, rate 0.05: fee 5*0.05*0.16 twice = 0.08, not
+    # 10*0.05*0.25 = 0.125 at the 0.50 average price.
+    schedule = {"rate": 0.05, "exponent": 1}
+    assert abs(net_sale_proceeds(10, 5.0, schedule, fills=[(5, 0.2), (5, 0.8)]) - 4.92) < 1e-9
+    assert abs(net_sale_proceeds(10, 5.0, schedule) - 4.875) < 1e-9
