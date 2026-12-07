@@ -155,7 +155,7 @@ def main():
         return 0
 
     elif command == "version" or command == "--version" or command == "-v":
-        print("PolyClaw v0.3.0")
+        print("PolyClaw v0.4.0")
         return 0
 
     else:
