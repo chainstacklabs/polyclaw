@@ -34,6 +34,10 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 
+from lib.redact import install as redact_output  # noqa: E402
+
+redact_output()  # keep the RPC URL's access key out of printed errors
+
 from polymarket.errors import TransactionFailedError  # noqa: E402
 
 from lib.gamma_client import SUPPORTED_VERSIONS, GammaClient, Market  # noqa: E402

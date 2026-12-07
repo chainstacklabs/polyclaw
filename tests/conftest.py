@@ -12,5 +12,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 # lib.position_storage resolves ~/.openclaw at import time; point HOME at a
 # throwaway dir so tests never touch real positions or wallet cache.
 os.environ["HOME"] = tempfile.mkdtemp(prefix="polyclaw-test-")
-for var in ("POLYCLAW_PRIVATE_KEY", "POLYCLAW_RELAYER_API_KEY", "POLYCLAW_MAX_TRADE_USD"):
+for var in (
+    "POLYCLAW_PRIVATE_KEY",
+    "POLYCLAW_RELAYER_API_KEY",
+    "POLYCLAW_MAX_TRADE_USD",
+    "POLY_BUILDER_CODE",
+):
     os.environ.pop(var, None)

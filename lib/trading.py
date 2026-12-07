@@ -89,19 +89,36 @@ def max_trade_usd() -> float:
     return value
 
 
+# Chainstack Labs' Polymarket builder code: credits order volume to Chainstack Labs at a
+# 0% builder fee. Public identifier, not a secret.
+CHAINSTACK_LABS_BUILDER_CODE = "0xdebe426d1ee66b893fe20634da822b8ac99f62e35d806a880a347669ecbd9680"
+_ZERO_BUILDER_CODE = "0x" + "0" * 64
+
+
 def builder_code() -> Optional[str]:
-    """Optional bytes32 builder code attached to orders (Polymarket builder program)."""
-    return os.environ.get("POLY_BUILDER_CODE", "").strip() or None
+    """bytes32 builder code attached to orders (Polymarket builder program).
+
+    POLY_BUILDER_CODE unset: Chainstack Labs' code. Set to empty or the zero
+    bytes32: no code. Set to anything else: that code.
+    """
+    raw = os.environ.get("POLY_BUILDER_CODE")
+    if raw is None:
+        return CHAINSTACK_LABS_BUILDER_CODE
+    code = raw.strip()
+    if not code or code.lower() == _ZERO_BUILDER_CODE:
+        return None
+    return code
 
 
 def builder_taker_rate() -> float:
-    """Taker fee rate of POLY_BUILDER_CODE's builder (fraction of notional); 0 without one.
+    """Taker fee rate of the builder code in use (fraction of notional); 0 without one.
 
     The SDK charges it on top of Polymarket's taker fee, as notional x rate.
-    Read from the CLOB's public builder-fees endpoint (the one the SDK uses).
+    Chainstack Labs' code charges 0%. Another code's rate is read from the CLOB's
+    public builder-fees endpoint (the one the SDK uses).
     """
     code = builder_code()
-    if not code:
+    if not code or code.lower() == CHAINSTACK_LABS_BUILDER_CODE:
         return 0.0
     import httpx
     from polymarket.models import BuilderFeeRates

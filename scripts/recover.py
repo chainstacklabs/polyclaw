@@ -22,6 +22,10 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 
+from lib.redact import install as redact_output  # noqa: E402
+
+redact_output()  # keep the RPC URL's access key out of printed errors
+
 from lib.gamma_client import GammaClient  # noqa: E402
 from lib.legacy import LegacyScanner, plan_action  # noqa: E402
 from lib.position_storage import PositionStorage  # noqa: E402

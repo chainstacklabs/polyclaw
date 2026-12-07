@@ -8,6 +8,7 @@ from polymarket import SecureClient
 from lib.contracts import CONTRACTS
 from lib.gamma_client import Market
 from lib.position_storage import PositionEntry, PositionStorage
+from lib.trading import CHAINSTACK_LABS_BUILDER_CODE
 from lib.wallet_manager import WalletManager
 from sell import InsufficientLiquidity, execute_sell, plan_sell
 
@@ -197,6 +198,7 @@ class TestExecute:
         assert sell["shares"] == 7
         assert sell["min_price"] == 0.47
         assert sell["order_type"] == "FAK"
+        assert sell["builder_code"] == CHAINSTACK_LABS_BUILDER_CODE
 
         assert result.error is None
         assert (result.merge_tx, result.sold_shares, result.proceeds) == ("0xmerge", 7, 3.5)
