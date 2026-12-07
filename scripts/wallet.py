@@ -19,6 +19,10 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 
+from lib.redact import install as redact_output  # noqa: E402
+
+redact_output()  # keep the RPC URL's access key out of printed errors
+
 from web3 import Web3  # noqa: E402
 
 from lib.contracts import (  # noqa: E402
