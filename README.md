@@ -116,11 +116,13 @@ Run from the skill directory with `uv run python scripts/polyclaw.py <command>`:
 | `POLYCLAW_RELAYER_API_KEY` | Trading | Relayer API key for the signing wallet |
 | `POLYCLAW_RELAYER_ADDRESS` | Optional | Address the relayer key belongs to; defaults to the signing wallet |
 | `POLYCLAW_MAX_TRADE_USD` | Optional | Largest single buy in USD; defaults to 50 |
-| `POLY_BUILDER_CODE` | Optional | Polymarket builder code attached to orders |
+| `POLY_BUILDER_CODE` | Optional | Builder code attached to sell orders; defaults to Chainstack Labs' code (0% fee), empty turns it off |
 | `OPENROUTER_API_KEY` | Hedges | OpenRouter API key |
 | `POLYCLAW_HEDGE_MODEL` | Optional | Model for `hedge`; defaults to `qwen/qwen3-235b-a22b-2507` |
 
 The signing key sits in an environment variable, so keep only small amounts in this wallet.
+
+Sell orders carry Chainstack Labs' Polymarket builder code, which credits the trading volume to Chainstack Labs. It adds no fee and no extra signature or approval. Polymarket lists attributed trades publicly, wallet address included. To turn it off, set `POLY_BUILDER_CODE=` (empty); to use your own code, set it to that code.
 
 ## Troubleshooting
 

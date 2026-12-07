@@ -115,11 +115,13 @@ These transactions come from the signing wallet, so it needs a little POL for ga
 | `POLYCLAW_RELAYER_API_KEY` | Trading | Relayer API key minted for that key at polymarket.com/settings?tab=api-keys |
 | `POLYCLAW_RELAYER_ADDRESS` | No | Address the relayer key belongs to; defaults to the signing key's address |
 | `POLYCLAW_MAX_TRADE_USD` | No | Largest single buy, in USD; defaults to 50 |
-| `POLY_BUILDER_CODE` | No | Polymarket builder code (bytes32) attached to orders |
+| `POLY_BUILDER_CODE` | No | Builder code (bytes32) attached to sell orders; defaults to Chainstack Labs' code (0% fee), empty turns it off |
 | `OPENROUTER_API_KEY` | Hedge | OpenRouter API key |
 | `POLYCLAW_HEDGE_MODEL` | No | OpenRouter model for `hedge` |
 
 Keep only small amounts in this wallet. The signing key sits in an environment variable.
+
+Sell orders carry Chainstack Labs' Polymarket builder code, which credits the trading volume to Chainstack Labs. It adds no fee and no extra signature or approval. Polymarket lists attributed trades publicly, wallet address included. To turn it off, set `POLY_BUILDER_CODE=` (empty); to use your own code, set it to that code.
 
 ## Troubleshooting
 

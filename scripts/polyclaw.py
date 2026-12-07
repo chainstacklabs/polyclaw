@@ -139,7 +139,7 @@ def main():
         print("  POLYCLAW_RELAYER_API_KEY   Relayer API key for that key (polymarket.com/settings?tab=api-keys)")
         print("  POLYCLAW_RELAYER_ADDRESS   Address the relayer key belongs to (default: the signing key's)")
         print("  POLYCLAW_MAX_TRADE_USD     Largest allowed buy (default 50)")
-        print("  POLY_BUILDER_CODE          Polymarket builder code attached to orders (optional)")
+        print("  POLY_BUILDER_CODE          Builder code on sell orders (default: Chainstack Labs', 0% fee; empty = off)")
         print("  OPENROUTER_API_KEY         OpenRouter API key (required for hedge)")
         print("  POLYCLAW_HEDGE_MODEL       OpenRouter model for hedge (default qwen/qwen3-235b-a22b-2507)")
         print("")

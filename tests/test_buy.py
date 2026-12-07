@@ -7,7 +7,7 @@ from polymarket import SecureClient
 
 from lib.gamma_client import Market
 from lib.position_storage import PositionStorage
-from lib.trading import InsufficientLiquidity
+from lib.trading import CHAINSTACK_LABS_BUILDER_CODE, InsufficientLiquidity
 from trade import execute_buy, plan_buy
 
 
@@ -136,6 +136,7 @@ class TestExecute:
         assert sell["shares"] == 10
         assert sell["min_price"] == 0.63
         assert sell["order_type"] == "FAK"
+        assert sell["builder_code"] == CHAINSTACK_LABS_BUILDER_CODE
 
         assert result.split_tx == "0xsplit"
         assert result.sold_shares == 10.0
