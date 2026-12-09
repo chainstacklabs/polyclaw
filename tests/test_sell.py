@@ -91,6 +91,21 @@ class TestPlan:
         plan = plan_sell(_position(), _market(), 10.456789, 0, _estimate())
         assert plan.sell_shares == 10.45
 
+    def test_floor_shares_preserves_exact_cents_without_overselling_sub_cent_shortfall(self):
+        # 5.1 * 100 == 509.99999999999994 and 8.2 - 3.2 == 4.999999999999999 in IEEE-754 float:
+        # exact cent balances must not lose 0.01 shares or drop a valid 5.00-share remainder below minimum.
+        plan_exact = plan_sell(_position(), _market(), 5.1, 0, _estimate())
+        assert plan_exact.sell_shares == 5.1
+        plan_after_merge = plan_sell(_position(), _market(), 8.2, 3.2, _estimate())
+        assert (plan_after_merge.merge_shares, plan_after_merge.sell_shares) == (3.2, 5.0)
+        # 1 base unit short (5.099999 shares = 5,099,999 raw units) must still floor down to 5.09.
+        plan_short = plan_sell(_position(), _market(), 5.099999, 0, _estimate())
+        assert plan_short.sell_shares == 5.09
+
+    def test_partial_sell_checks_minimum_after_cent_flooring(self):
+        with pytest.raises(ValueError, match="minimum"):
+            plan_sell(_position(), _market(order_min_size=5.005), 10, 0, _estimate(), shares=5.006)
+
     def test_partial_sell_skips_merge(self):
         plan = plan_sell(_position(), _market(), 10, 3, _estimate(), shares=6)
         assert (plan.merge_shares, plan.sell_shares) == (0, 6)

@@ -22,6 +22,7 @@ isn't known yet, or positions.json couldn't be updated): don't retry; check
 import argparse
 import asyncio
 import json
+import math
 import sys
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -113,7 +114,9 @@ class SellResult:
 
 def _floor_shares(value: float) -> float:
     """Round shares down to 2 decimals so we never try to sell more than held."""
-    return int(value * 100) / 100
+    # round() first so float noise (5.1 * 100 = 509.99999999999994) doesn't drop a cent;
+    # 1 base unit is 1e-6 shares (1e-4 cents), so truly short balances still floor down.
+    return math.floor(round(value * 100, 6)) / 100
 
 
 def plan_sell(
@@ -177,12 +180,12 @@ def plan_sell(
             raise ValueError("--shares must be greater than 0")
         if shares > held_shares + 1e-9:
             raise ValueError(f"--shares {shares:g} is more than the {held_shares:g} held")
-        if shares < min_shares:
+        merge_shares = 0.0
+        sell_shares = _floor_shares(shares)
+        if sell_shares < min_shares:
             raise ValueError(
                 f"--shares {shares:g} is below this market's {min_shares:g}-share minimum"
             )
-        merge_shares = 0.0
-        sell_shares = _floor_shares(shares)
 
     est_price = sell_floor = 0.0
     if callable(builder_rate):
