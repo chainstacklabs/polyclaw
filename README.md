@@ -18,6 +18,8 @@ An [OpenClaw](https://github.com/openclaw/openclaw) agent skill for trading on *
 
 > **Also by Chainstack**
 > - [**polymarket-alpha-bot**](https://github.com/chainstacklabs/polymarket-alpha-bot) — dashboard that finds hedging pairs across correlated markets and trades them.
+> - [**pumpclaw**](https://github.com/chainstacklabs/pumpclaw) — the same kind of agent skill for trading pump.fun and Raydium LaunchLab coins on Solana.
+> - [**hyperliquid-hip-4**](https://github.com/chainstacklabs/hyperliquid-hip-4) — examples and a market-maker bot for Hyperliquid's outcome markets.
 
 ---
 
