@@ -37,7 +37,7 @@ Polymarket trades from a **deposit wallet**: a personal smart wallet owned by th
 
 YES and NO are the market's first and second outcome. Many markets name them otherwise (Over/Under, two teams): `market`, `markets` and the buy preview show which name each side stands for.
 
-Polymarket's minimum is counted in shares: at least 5 per order on most markets. Smaller buys are refused unless you pass `--skip-sell`, which keeps both sides. The other side's sale is priced from the order book, so it fills on markets with wide spreads. Both market types work: standard CTF markets and Polymarket Protocol V2 markets (Gamma `version: "v2"`, rolling out from November 23, 2026). The SDK routes each one to the right contracts.
+Polymarket's minimum is counted in shares: at least 5 per order on most markets. Smaller buys are refused unless you pass `--skip-sell`, which keeps both sides. The other side's sale is priced from the order book, so it fills on markets with wide spreads. Both market types work: standard CTF markets and Polymarket Protocol V2 markets (Gamma `version: "v2"`, the default for new crypto, finance and weather markets since December 2026). The SDK routes each one to the right contracts.
 
 ## How a sell works
 
@@ -63,7 +63,7 @@ Fund the trading wallet by sending pUSD to the **deposit wallet** address. pUSD 
 # Markets (read-only; --json for JSON)
 uv run python scripts/polyclaw.py markets trending
 uv run python scripts/polyclaw.py markets search "election"
-uv run python scripts/polyclaw.py market <market_id>
+uv run python scripts/polyclaw.py market <market_id>   # or its slug, or a polymarket.com URL ending in it
 
 # Buy: preview, then run the confirm command it prints after the user confirms
 uv run python scripts/polyclaw.py buy <market_id> YES 20

@@ -1,5 +1,7 @@
 """Gamma market parsing (resolution, outcome names) and `markets` flags."""
 
+import argparse
+import asyncio
 import json
 
 import pytest
@@ -84,3 +86,34 @@ def test_outcome_prices_missing_does_not_crash():
     m = GammaClient()._parse_market({**_raw(), "outcomePrices": None})
     assert (m.yes_price, m.no_price) == (0.5, 0.5)
     json.dumps(markets.format_market_row(m))
+
+
+@pytest.mark.parametrize(
+    "arg, method, value",
+    [
+        ("559651", "get_market", "559651"),
+        ("short-slug", "get_market_by_slug", "short-slug"),
+        # Most slugs are 20+ characters; they used to be sent as an ID (422).
+        ("xi-jinping-out-before-2027", "get_market_by_slug", "xi-jinping-out-before-2027"),
+        (
+            "https://polymarket.com/event/xi-jinping-out-before-2027?tid=1",
+            "get_market_by_slug",
+            "xi-jinping-out-before-2027",
+        ),
+    ],
+)
+def test_market_details_accepts_id_slug_or_url(monkeypatch, arg, method, value):
+    calls = []
+
+    async def record(name, given):
+        calls.append((name, given))
+        raise ValueError("stop")
+
+    monkeypatch.setattr(
+        markets.GammaClient, "get_market", lambda self, v: record("get_market", v)
+    )
+    monkeypatch.setattr(
+        markets.GammaClient, "get_market_by_slug", lambda self, v: record("get_market_by_slug", v)
+    )
+    asyncio.run(markets.cmd_details(argparse.Namespace(market_id=arg)))
+    assert calls == [(method, value)]
