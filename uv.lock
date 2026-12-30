@@ -6,6 +6,10 @@ resolution-markers = [
     "python_full_version < '3.15'",
 ]
 
+[options]
+exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
+exclude-newer-span = "P7D"
+
 [[package]]
 name = "aiohappyeyeballs"
 version = "2.7.1"
@@ -1342,7 +1346,7 @@ dev = [
 requires-dist = [
     { name = "eth-account", specifier = ">=0.13.0" },
     { name = "httpx", specifier = ">=0.28.0" },
-    { name = "polymarket-client", specifier = "==0.20.1" },
+    { name = "polymarket-client", specifier = "==0.24.0" },
     { name = "python-dotenv", specifier = ">=1.0.0" },
     { name = "web3", specifier = ">=7.0.0,<8" },
 ]
@@ -1352,7 +1356,7 @@ dev = [{ name = "pytest", specifier = ">=9.0.0" }]
 
 [[package]]
 name = "polymarket-client"
-version = "0.20.1"
+version = "0.24.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "eth-abi" },
@@ -1364,9 +1368,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d1/f4/1a7a9b23b41ec454e328f33c52f816e0a23d4c9bac898d882b74afe27187/polymarket_client-0.20.1.tar.gz", hash = "sha256:aa33d6ba7ec9a4d510c8e6a564a5536220ff56087db20496b02e510e8c0299ef", size = 467854, upload-time = "2026-11-21T07:19:11.083Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fe/35/548357f897d61dd115de1c36858897bd4605464fe5077bdfbfe2b00dfe4a/polymarket_client-0.24.0.tar.gz", hash = "sha256:b91f85356b60906fd127aac7f497a0d80bcd0a33bee70329ef5af74ece76d0db", size = 473054, upload-time = "2026-12-15T15:53:38.641Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ae/c7/b9975f0c80e88a8bedc939450eb9ec31ee76a49ae70b8b08697b32e5f4bd/polymarket_client-0.20.1-py3-none-any.whl", hash = "sha256:45109077df2b22aafb63879c4dbd292149de63bcadbefbc9686fd7cb71227997", size = 430245, upload-time = "2026-11-21T07:19:09.476Z" },
+    { url = "https://files.pythonhosted.org/packages/7f/9a/f672e72a302be618f705732d91c3ffdc28236ea61c6a4c91e7cce1fcac64/polymarket_client-0.24.0-py3-none-any.whl", hash = "sha256:b0cccf68c91b278f14c1b915e478a8691af8883bd094c3fbef918bcacd64df0d", size = 433554, upload-time = "2026-12-15T15:53:36.402Z" },
 ]
 
 [[package]]

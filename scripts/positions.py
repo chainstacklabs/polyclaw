@@ -199,7 +199,10 @@ async def cmd_list(args):
         f"back ${totals['realized']:.2f} | P&L {format_pnl(totals['pnl'])}"
     )
     if not balances.available:
-        print("Shares are from recorded trades: set CHAINSTACK_NODE to read the wallet.")
+        print(
+            "Shares are from recorded trades: set CHAINSTACK_NODE and POLYCLAW_PRIVATE_KEY "
+            "to read the wallet."
+        )
     if estimated:
         print("~ cost estimated from the buy preview (positions from before polyclaw 0.3.0).")
     if failed:

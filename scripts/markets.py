@@ -99,19 +99,13 @@ async def cmd_details(args):
     client = GammaClient()
 
     try:
-        if args.market_id.startswith("http"):
-            # Extract slug from URL
-            slug = args.market_id.rstrip("/").split("/")[-1]
-            market = await client.get_market_by_slug(slug)
-        elif args.market_id.isdigit():
+        if args.market_id.isdigit():
             # Numeric IDs are Gamma market IDs
             market = await client.get_market(args.market_id)
-        elif len(args.market_id) < 20:
-            # Assume it's a slug
-            market = await client.get_market_by_slug(args.market_id)
         else:
-            # Assume it's an ID
-            market = await client.get_market(args.market_id)
+            # A slug, or a polymarket.com URL that ends in one
+            slug = args.market_id.split("?")[0].rstrip("/").split("/")[-1]
+            market = await client.get_market_by_slug(slug)
     except Exception as e:
         print(f"Error: {e}")
         return 1

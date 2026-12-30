@@ -96,7 +96,7 @@ Run from the skill directory with `uv run python scripts/polyclaw.py <command>`:
 
 | Command | Does |
 |---|---|
-| `markets trending` / `markets search "<query>"` / `market <id>` | Browse markets |
+| `markets trending` / `markets search "<query>"` / `market <id, slug or URL>` | Browse markets |
 | `wallet setup` / `wallet status` / `wallet deposit <amount>` | Deposit wallet |
 | `buy <market_id> YES\|NO <amount>` | Preview a buy; it prints the command that runs it (`--yes --min-price <floor>`) |
 | `sell <position_id>` | Preview a full exit (`--shares` for part); it prints the command that runs it |

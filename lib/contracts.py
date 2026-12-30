@@ -202,9 +202,9 @@ POSITION_MANAGER_ABI = [
 ]
 
 
-# The SDK's approval set (0.20.x) omits the NegRiskAdapter, but the order book
-# still requires the CTF approval for it before it accepts a SELL on a
-# neg-risk market ("allowance is not enough -> spender: 0xd91E80cF…").
+# The SDK's approval set (checked in 0.24.0) omits the NegRiskAdapter, but the
+# order book still requires the CTF approval for it before it accepts a SELL on
+# a neg-risk market ("allowance is not enough -> spender: 0xd91E80cF…").
 ERC1155_IS_APPROVED_ABI = [
     {
         "name": "isApprovedForAll",
